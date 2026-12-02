@@ -24,6 +24,7 @@ import OnlineStoreManager from '../components/online_store/OnlineStoreManager';
 import AdminSidebar from '../components/AdminSidebar';
 import { openWhatsAppShare } from '../utils/whatsappHelper';
 import { generateLocalHtmlReceipt, generateLocalHtmlKot, generateLocalEscPosReceipt, generateLocalEscPosKot, safeUtf8ToBase64, is2InchPaper, formatReceiptDateTime, printHtmlSilentlyViaIframe } from '../utils/localReceiptGenerator';
+import { listReceiptTemplates, computeCompactReceiptData } from '../utils/receiptTemplates';
 import { db } from '../utils/offlineDb';
 import { getISTDateString } from '../utils/dateUtils';
 import { checkAgentHealth, testAgentPrint, getAgentPrinters } from '../utils/printAgentService';
@@ -782,6 +783,10 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
     show_tax_details: 1,
     show_payment_details: 1,
     show_footer_notes: 1,
+    receipt_format: 'standard',
+    show_address: 1,
+    show_thank_you: 0,
+    show_gst_summary: 0,
     kot_header: 'KITCHEN ORDER TICKET',
     kitchen_name: 'Main Kitchen',
     kot_footer_note: 'Prepare with priority',
@@ -793,6 +798,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
   const [receiptPreviewMode, setReceiptPreviewMode] = useState('receipt'); // 'receipt' or 'kot'
   const [savingReceiptSettings, setSavingReceiptSettings] = useState(false);
   const [testingPrint, setTestingPrint] = useState(false);
+  const [printAsMenuAnchor, setPrintAsMenuAnchor] = useState(null);
 
   const [workflowDraft, setWorkflowDraft] = useState({
     print_stage1_mode: 'print_kot_receipt',
@@ -2090,13 +2096,14 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
       };
 
       const sampleItems = [
-        { name: 'Ariso Premium Item 1', quantity: 2, price: '80.00', total_price: '160.00', sku: 'SKU-001' },
-        { name: 'Organic Honey (500g)', quantity: 1, item_weight: '0.50', weight_unit: 'kg', is_weight_based: 1, price: '180.00', total_price: '90.00', sku: 'SKU-002' }
+        { name: 'Ariso Premium Item 1', quantity: 2, price: '80.00', mrp: '95.00', total_price: '160.00', sku: 'SKU-001' },
+        { name: 'Organic Honey (500g)', quantity: 1, item_weight: '0.50', weight_unit: 'kg', is_weight_based: 1, price: '180.00', mrp: '210.00', total_price: '90.00', sku: 'SKU-002' }
       ];
 
       const targetPrinterName = receiptSettings.default_printer_name || '';
       const paperSize = receiptSettings.paper_size || '80mm';
       const printEngine = receiptSettings.print_engine || 'auto';
+      const isCompactFormat = (receiptSettings.receipt_format || 'standard') === 'compact_mrp';
 
       if (window.electron) {
         if (isKot) {
@@ -2115,7 +2122,9 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
           const rawEscPos = generateLocalEscPosReceipt(sampleOrder, sampleItems, user || {}, receiptSettings);
           const base64Payload = safeUtf8ToBase64(rawEscPos);
 
-          if (window.electron.printThermalReceipt) {
+          if (isCompactFormat && window.electron.printWindowsRaw) {
+            await window.electron.printWindowsRaw(targetPrinterName, base64Payload);
+          } else if (!isCompactFormat && window.electron.printThermalReceipt) {
             await window.electron.printThermalReceipt(targetPrinterName, sampleOrder, sampleItems, user || {}, receiptSettings);
           } else if (window.electron.printWindowsRaw) {
             await window.electron.printWindowsRaw(targetPrinterName, base64Payload);
@@ -2130,7 +2139,11 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
         try {
           const res = await apiFetch('/api/settings/receipt/test-print', {
             method: 'POST',
-            body: { print_type: type }
+            body: {
+              print_type: type,
+              receipt_format: receiptSettings.receipt_format || 'standard',
+              settings: receiptSettings
+            }
           });
           const data = await res.json();
           if (res.ok) {
@@ -2152,7 +2165,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
     }
   };
 
-  const handlePrintDuplicateReceipt = async (targetOrder) => {
+  const handlePrintDuplicateReceipt = async (targetOrder, formatOverride = null) => {
     if (!targetOrder || !targetOrder.id) {
       notify.error('No order selected for reprint.', 'Reprint Error');
       return;
@@ -2231,16 +2244,32 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
         } catch (_) {}
       }
 
-      const effectivePaperSize = is2InchPaper(receiptSettings, targetPrinterName) ? '58mm' : (receiptSettings?.paper_size || '80mm');
+      const effectiveSettings = formatOverride
+        ? { ...receiptSettings, receipt_format: formatOverride }
+        : receiptSettings;
+      const effectivePaperSize = is2InchPaper(effectiveSettings, targetPrinterName) ? '58mm' : (effectiveSettings?.paper_size || '80mm');
+      const isCompactRaster = (effectiveSettings?.receipt_format || 'standard') === 'compact_mrp';
       let printed = false;
       let lastPrintErr = null;
 
       // 5. Execute local thermal dispatch with 3-tier fallback
       if (window.electron) {
-        // Tier 1: ESC/POS Thermal Raw Buffer Spool
-        if (window.electron.printThermalReceipt) {
+        // Tier 0: Compact MRP Bill raster ESC/POS direct to Windows Spooler
+        if (isCompactRaster && window.electron.printWindowsRaw) {
           try {
-            await window.electron.printThermalReceipt(targetPrinterName, orderPayload, orderItems, user || {}, receiptSettings);
+            const rawEscPos = generateLocalEscPosReceipt(orderPayload, orderItems, user || {}, effectiveSettings);
+            await window.electron.printWindowsRaw(targetPrinterName, safeUtf8ToBase64(rawEscPos));
+            printed = true;
+          } catch (rErr) {
+            lastPrintErr = rErr;
+            console.warn('[Reprint Compact Raster Failed, trying Silent HTML]:', rErr.message);
+          }
+        }
+
+        // Tier 1: ESC/POS Thermal Raw Buffer Spool
+        if (!printed && !isCompactRaster && window.electron.printThermalReceipt) {
+          try {
+            await window.electron.printThermalReceipt(targetPrinterName, orderPayload, orderItems, user || {}, effectiveSettings);
             printed = true;
           } catch (tErr) {
             lastPrintErr = tErr;
@@ -2251,7 +2280,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
         // Tier 2: Windows Raw Spooler
         if (!printed && window.electron.printWindowsRaw) {
           try {
-            const rawEscPos = generateLocalEscPosReceipt(orderPayload, orderItems, user || {}, receiptSettings);
+            const rawEscPos = generateLocalEscPosReceipt(orderPayload, orderItems, user || {}, effectiveSettings);
             await window.electron.printWindowsRaw(targetPrinterName, safeUtf8ToBase64(rawEscPos));
             printed = true;
           } catch (rErr) {
@@ -2263,7 +2292,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
         // Tier 3: Silent Chromium HTML Printing
         if (!printed && window.electron.printSystemSilent) {
           try {
-            const htmlReceipt = generateLocalHtmlReceipt(orderPayload, orderItems, user || {}, receiptSettings);
+            const htmlReceipt = generateLocalHtmlReceipt(orderPayload, orderItems, user || {}, effectiveSettings);
             await window.electron.printSystemSilent(htmlReceipt, targetPrinterName, { paperSize: effectivePaperSize });
             printed = true;
           } catch (sErr) {
@@ -2277,7 +2306,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
         }
       } else {
         // Web Browser Flow
-        const htmlReceipt = generateLocalHtmlReceipt(orderPayload, orderItems, user || {}, receiptSettings);
+        const htmlReceipt = generateLocalHtmlReceipt(orderPayload, orderItems, user || {}, effectiveSettings);
         printHtmlSilentlyViaIframe(htmlReceipt);
         printed = true;
       }
@@ -4652,7 +4681,118 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
             <Grid container spacing={3}>
               <Grid size={{ xs: 12, lg: 7, xl: 8 }}>
                 <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                  
+
+                  {/* Receipt Format Selector Card */}
+                  <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 }, borderRadius: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: 1, borderColor: 'divider', pb: 1 }}>
+                      <Typography variant="subtitle1" sx={{ fontWeight: 800 }}>
+                        🧾 Receipt Format
+                      </Typography>
+                      <Chip
+                        size="small"
+                        label={(receiptSettings.receipt_format || 'standard') === 'compact_mrp' ? 'Compact MRP Bill' : 'Standard (Default)'}
+                        color={(receiptSettings.receipt_format || 'standard') === 'compact_mrp' ? 'primary' : 'default'}
+                        sx={{ fontWeight: 700 }}
+                      />
+                    </Box>
+
+                    <Grid container spacing={2}>
+                      {listReceiptTemplates().map((tpl) => {
+                        const isSelected = (receiptSettings.receipt_format || 'standard') === tpl.id;
+                        return (
+                          <Grid size={{ xs: 12, sm: 6 }} key={tpl.id}>
+                            <Box
+                              onClick={() => setReceiptSettings({ ...receiptSettings, receipt_format: tpl.id })}
+                              sx={{
+                                p: 2,
+                                borderRadius: 2.5,
+                                border: 2,
+                                borderColor: isSelected ? 'primary.main' : 'divider',
+                                bgcolor: isSelected ? 'rgba(249, 115, 22, 0.06)' : 'background.paper',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                gap: 1.75,
+                                alignItems: 'flex-start',
+                                transition: 'all 0.2s',
+                                height: '100%'
+                              }}
+                            >
+                              {/* Small Thumbnail */}
+                              <Box
+                                sx={{
+                                  width: 54,
+                                  height: 70,
+                                  flexShrink: 0,
+                                  borderRadius: 1,
+                                  border: '1px solid',
+                                  borderColor: isSelected ? 'primary.main' : 'divider',
+                                  bgcolor: '#fffef9',
+                                  p: 0.5,
+                                  display: 'flex',
+                                  flexDirection: 'column',
+                                  justifyContent: 'space-between',
+                                  overflow: 'hidden'
+                                }}
+                              >
+                                {tpl.id === 'compact_mrp' ? (
+                                  <svg viewBox="0 0 44 60" width="100%" height="100%">
+                                    <text x="22" y="7" textAnchor="middle" fontSize="5" fontWeight="bold" textDecoration="underline" fill="#1e293b">STORE</text>
+                                    <text x="2" y="13" fontSize="3.2" fill="#475569">No:123</text>
+                                    <text x="42" y="13" textAnchor="end" fontSize="3.2" fill="#475569">Dt:..</text>
+                                    <rect x="2" y="16" width="40" height="28" fill="none" stroke="#0f172a" strokeWidth="1"/>
+                                    <line x1="2" y1="22" x2="42" y2="22" stroke="#0f172a" strokeWidth="0.8"/>
+                                    <line x1="2" y1="30" x2="42" y2="30" stroke="#475569" strokeWidth="0.6"/>
+                                    <line x1="2" y1="37" x2="42" y2="37" stroke="#475569" strokeWidth="0.6"/>
+                                    <line x1="8" y1="16" x2="8" y2="44" stroke="#475569" strokeWidth="0.6"/>
+                                    <line x1="21" y1="16" x2="21" y2="44" stroke="#475569" strokeWidth="0.6"/>
+                                    <line x1="28" y1="16" x2="28" y2="44" stroke="#475569" strokeWidth="0.6"/>
+                                    <line x1="35" y1="16" x2="35" y2="44" stroke="#475569" strokeWidth="0.6"/>
+                                    <text x="2" y="53" fontSize="5" fontWeight="bold" fill="#0f172a">Total:</text>
+                                    <text x="42" y="53" textAnchor="end" fontSize="5" fontWeight="bold" fill="#0f172a">241.50</text>
+                                  </svg>
+                                ) : (
+                                  <svg viewBox="0 0 44 60" width="100%" height="100%">
+                                    <circle cx="22" cy="7" r="4" fill="#cbd5e1"/>
+                                    <text x="22" y="16" textAnchor="middle" fontSize="4.5" fontWeight="bold" fill="#1e293b">STORE</text>
+                                    <line x1="3" y1="19" x2="41" y2="19" stroke="#64748b" strokeDasharray="2,1" strokeWidth="0.7"/>
+                                    <rect x="3" y="22" width="24" height="2.5" fill="#64748b"/>
+                                    <rect x="31" y="22" width="10" height="2.5" fill="#1e293b"/>
+                                    <rect x="3" y="27" width="20" height="2.5" fill="#64748b"/>
+                                    <rect x="31" y="27" width="10" height="2.5" fill="#1e293b"/>
+                                    <line x1="3" y1="33" x2="41" y2="33" stroke="#64748b" strokeDasharray="2,1" strokeWidth="0.7"/>
+                                    <text x="3" y="40" fontSize="4.5" fontWeight="bold" fill="#0f172a">TOTAL</text>
+                                    <text x="41" y="40" textAnchor="end" fontSize="4.5" fontWeight="bold" fill="#0f172a">₹241</text>
+                                    <rect x="16" y="45" width="12" height="12" fill="none" stroke="#475569" strokeWidth="0.8"/>
+                                  </svg>
+                                )}
+                              </Box>
+
+                              <Box sx={{ flex: 1, minWidth: 0 }}>
+                                <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                                  <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
+                                    {tpl.name}
+                                  </Typography>
+                                  {isSelected && <CheckCircle size={18} color="#f97316" />}
+                                </Box>
+                                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5, lineHeight: 1.35 }}>
+                                  {tpl.description}
+                                </Typography>
+                              </Box>
+                            </Box>
+                          </Grid>
+                        );
+                      })}
+                    </Grid>
+
+                    {(receiptSettings.receipt_format || 'standard') === 'compact_mrp' &&
+                      Number(receiptSettings.gst_enabled !== undefined ? receiptSettings.gst_enabled : 1) === 1 &&
+                      Boolean((receiptSettings.gst_number || '').trim()) && (
+                      <Alert severity="warning" sx={{ borderRadius: 2 }}>
+                        <strong>GST Compliance Guard:</strong> Your store has a GSTIN ({receiptSettings.gst_number}). Compact MRP Bill is a compact retail format—GST tax invoices will automatically include your GSTIN and GST tax summary to stay compliant.
+                      </Alert>
+                    )}
+                  </Paper>
+
                   {/* Card 1: Business Branding & Contact Details */}
                   <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 }, borderRadius: 3, display: 'flex', flexDirection: 'column', gap: 2 }}>
                     <Typography variant="subtitle1" sx={{ fontWeight: 800, borderBottom: 1, borderColor: 'divider', pb: 1 }}>
@@ -4998,7 +5138,10 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                       {[
                         { key: 'show_logo', label: 'Show Retail Logo' },
                         { key: 'show_qr_code', label: 'Show QR Code' },
-                        { key: 'show_mrp_savings', label: 'Show MRP column and You Saved' },
+                        { key: 'show_mrp_savings', label: 'Show MRP / You Saved Line' },
+                        { key: 'show_address', label: 'Show Store Address (Compact)' },
+                        { key: 'show_thank_you', label: 'Show Thank-You Message (Compact)' },
+                        { key: 'show_gst_summary', label: 'Show GST Summary (Compact)' },
                         { key: 'show_customer_details', label: 'Show Customer Details' },
                         { key: 'show_cashier_name', label: 'Show Cashier Name' },
                         { key: 'show_tax_details', label: 'Show GST / Tax Breakup' },
@@ -5628,7 +5771,90 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                       wordBreak: 'break-word'
                     }}
                   >
-                    {receiptPreviewMode === 'receipt' ? (
+                    {receiptPreviewMode === 'receipt' && (receiptSettings.receipt_format || 'standard') === 'compact_mrp' ? (() => {
+                      const sampleCompactOrder = {
+                        unique_order_number: 'ORD-20260728-999',
+                        created_at: new Date(),
+                        payment_mode: 'CASH',
+                        tax_amount: Number(receiptSettings.gst_enabled !== undefined ? receiptSettings.gst_enabled : 1) === 1 ? 16.25 : 0,
+                        discount_amount: 0,
+                        total_amount: Number(receiptSettings.gst_enabled !== undefined ? receiptSettings.gst_enabled : 1) === 1 ? 266.25 : 250.00,
+                        tax_type: 'intra'
+                      };
+                      const sampleCompactItems = [
+                        { name: 'Ariso Premium Item 1', sku: 'SKU-001', quantity: 2, mrp: 95, price: 80, total_price: 160 },
+                        { name: 'Organic Honey (500g)', sku: 'SKU-002', is_weight_based: 1, item_weight: 0.5, weight_unit: 'kg', mrp: 210, price: 180, total_price: 90 }
+                      ];
+                      const compact = computeCompactReceiptData(sampleCompactOrder, sampleCompactItems, user || {}, receiptSettings);
+                      return (
+                        <Box sx={{ fontFamily: '"Segoe UI", "Nirmala UI", Arial, sans-serif', color: '#000', fontSize: receiptSettings.paper_size === '58mm' ? '10px' : '11.5px', lineHeight: 1.3 }}>
+                          <Box sx={{ textAlign: 'center', mb: 0.75 }}>
+                            <Box sx={{ fontSize: receiptSettings.paper_size === '58mm' ? '13.5px' : '15.5px', fontWeight: 800, textDecoration: 'underline' }}>
+                              {compact.storeName}
+                            </Box>
+                            {compact.phone && <Box sx={{ fontSize: '10px', fontWeight: 600 }}>Mob: {compact.phone}</Box>}
+                            {compact.address && <Box sx={{ fontSize: '9.5px' }}>{compact.address}</Box>}
+                            {compact.includeGstBlock && compact.gstNumber && (
+                              <Box sx={{ fontSize: '9.5px', fontWeight: 700 }}>GSTIN: {compact.gstNumber}</Box>
+                            )}
+                          </Box>
+
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', fontSize: '9.5px', fontWeight: 700, mb: 0.5, gap: 0.5 }}>
+                            <span>No: {compact.billNo}</span>
+                            <span>Dt: {compact.dtStr}</span>
+                          </Box>
+
+                          <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', fontSize: receiptSettings.paper_size === '58mm' ? '9px' : '10.5px' }}>
+                            <thead>
+                              <tr>
+                                <th style={{ border: '1px solid #000', padding: '2px', width: '9%', textAlign: 'center' }}>Sn</th>
+                                <th style={{ border: '1px solid #000', padding: '2px 3px', width: '35%', textAlign: 'left' }}>Particulars</th>
+                                <th style={{ border: '1px solid #000', padding: '2px', width: '14%', textAlign: 'center' }}>Code</th>
+                                <th style={{ border: '1px solid #000', padding: '2px', width: '13%', textAlign: 'right' }}>Qty</th>
+                                <th style={{ border: '1px solid #000', padding: '2px', width: '14%', textAlign: 'right' }}>M.R.P.</th>
+                                <th style={{ border: '1px solid #000', padding: '2px 3px', width: '15%', textAlign: 'right' }}>Amount</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {compact.items.map(it => (
+                                <tr key={it.sn}>
+                                  <td style={{ border: '1px solid #000', padding: '2px', textAlign: 'center', verticalAlign: 'top' }}>{it.sn}</td>
+                                  <td style={{ border: '1px solid #000', padding: '2px 3px', textAlign: 'left', verticalAlign: 'top', fontWeight: 700, wordBreak: 'break-word' }}>{it.name}</td>
+                                  <td style={{ border: '1px solid #000', padding: '2px', textAlign: 'center', verticalAlign: 'top', wordBreak: 'break-all' }}>{it.code}</td>
+                                  <td style={{ border: '1px solid #000', padding: '2px', textAlign: 'right', verticalAlign: 'top', whiteSpace: 'nowrap' }}>{it.qtyDisplay}</td>
+                                  <td style={{ border: '1px solid #000', padding: '2px', textAlign: 'right', verticalAlign: 'top', whiteSpace: 'nowrap' }}>{it.mrpDisplay}</td>
+                                  <td style={{ border: '1px solid #000', padding: '2px 3px', textAlign: 'right', verticalAlign: 'top', whiteSpace: 'nowrap', fontWeight: 700 }}>{it.amountDisplay}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+
+                          {compact.includeGstBlock && compact.taxAmount > 0 && (
+                            <Box sx={{ display: 'flex', justifyContent: 'space-between', fontSize: '9.5px', mt: 0.5 }}>
+                              <span>CGST + SGST:</span>
+                              <span>Rs. {(compact.taxAmount / 2).toFixed(2)} + {(compact.taxAmount / 2).toFixed(2)}</span>
+                            </Box>
+                          )}
+
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', borderBottom: '1.5px solid #000', py: 0.5, mt: 0.25 }}>
+                            <span style={{ fontSize: receiptSettings.paper_size === '58mm' ? '13px' : '15px', fontWeight: 900 }}>Total:</span>
+                            <span style={{ fontSize: '9.5px', fontWeight: 800 }}>{compact.paymentLabel} | Qty: {compact.totalQty}</span>
+                            <span style={{ fontSize: receiptSettings.paper_size === '58mm' ? '13px' : '15px', fontWeight: 900 }}>{compact.totalAmount.toFixed(2)}</span>
+                          </Box>
+
+                          {compact.showMrpSavings && compact.mrpSavings > 0.009 && (
+                            <Box sx={{ textAlign: 'center', fontWeight: 800, mt: 0.5 }}>
+                              You Saved (Rs.): {compact.mrpSavings.toFixed(2)}
+                            </Box>
+                          )}
+                          {compact.showThankYou && compact.thankYouMessage && (
+                            <Box sx={{ textAlign: 'center', fontWeight: 700, fontSize: '9.5px', mt: 0.5 }}>
+                              {compact.thankYouMessage}
+                            </Box>
+                          )}
+                        </Box>
+                      );
+                    })() : receiptPreviewMode === 'receipt' ? (
                       /* CUSTOMER RECEIPT PREVIEW */
                       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                         {/* Logo */}
@@ -8663,6 +8889,36 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
               >
                 Print Receipt Duplicate
               </Button>
+              <Button
+                variant="outlined"
+                color="warning"
+                onClick={(e) => setPrintAsMenuAnchor(e.currentTarget)}
+                sx={{ fontWeight: 700, textTransform: 'none' }}
+              >
+                Print as…
+              </Button>
+              <Menu
+                anchorEl={printAsMenuAnchor}
+                open={Boolean(printAsMenuAnchor)}
+                onClose={() => setPrintAsMenuAnchor(null)}
+              >
+                <MenuItem
+                  onClick={() => {
+                    setPrintAsMenuAnchor(null);
+                    handlePrintDuplicateReceipt(selectedHistoryOrder.order || selectedHistoryOrder, 'standard');
+                  }}
+                >
+                  Standard (Default)
+                </MenuItem>
+                <MenuItem
+                  onClick={() => {
+                    setPrintAsMenuAnchor(null);
+                    handlePrintDuplicateReceipt(selectedHistoryOrder.order || selectedHistoryOrder, 'compact_mrp');
+                  }}
+                >
+                  Compact MRP Bill
+                </MenuItem>
+              </Menu>
               <Button
                 variant="outlined"
                 color="success"
