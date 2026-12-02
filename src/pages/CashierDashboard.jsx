@@ -276,7 +276,17 @@ export default function CashierDashboard({ user, token, onLogout }) {
       let lastErr = null;
 
       if (window.electron) {
-        if (window.electron.printThermalReceipt) {
+        const isCompactRaster = (receiptSettings?.receipt_format || 'standard') === 'compact_mrp';
+        if (isCompactRaster && window.electron.printWindowsRaw) {
+          try {
+            const rawEscPos = generateLocalEscPosReceipt(orderPayload, orderItems, user || {}, receiptSettings);
+            await window.electron.printWindowsRaw(targetPrinter, safeUtf8ToBase64(rawEscPos));
+            printed = true;
+          } catch (rErr) {
+            lastErr = rErr;
+          }
+        }
+        if (!printed && !isCompactRaster && window.electron.printThermalReceipt) {
           try {
             await window.electron.printThermalReceipt(targetPrinter, orderPayload, orderItems, user || {}, receiptSettings);
             printed = true;

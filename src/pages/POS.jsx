@@ -2579,11 +2579,24 @@ export default function POS({
       try {
         if (window.electron) {
           const targetPrinterName = receiptSettings?.default_printer_name || defaultReceiptPrn?.name || '';
+          const isCompactRaster = (receiptSettings?.receipt_format || 'standard') === 'compact_mrp';
           let printed = false;
           let lastErr = null;
 
-          // 1. Native ESC/POS Thermal Buffer Dispatch to Windows Spooler (<100ms)
-          if (window.electron.printThermalReceipt) {
+          // 1. For Compact MRP Bill, send pixel-exact ESC/POS raster (384/576 dots) directly to Windows Spooler
+          if (isCompactRaster && window.electron.printWindowsRaw) {
+            try {
+              const rawEscPos = generateLocalEscPosReceipt(orderData, cartItems, user || {}, receiptSettings);
+              await window.electron.printWindowsRaw(targetPrinterName, safeUtf8ToBase64(rawEscPos));
+              printed = true;
+            } catch (rawErr) {
+              lastErr = rawErr;
+              console.warn('[POS Compact Raster Print Failed, trying Silent HTML fallback]:', rawErr.message);
+            }
+          }
+
+          // 2. Native ESC/POS Thermal Buffer Dispatch to Windows Spooler (<100ms) for Standard receipt
+          if (!printed && !isCompactRaster && window.electron.printThermalReceipt) {
             try {
               await window.electron.printThermalReceipt(targetPrinterName, orderData, cartItems, user || {}, receiptSettings);
               printed = true;
@@ -2593,7 +2606,7 @@ export default function POS({
             }
           }
 
-          // 2. Direct Raw ESC/POS Spooler Fallback
+          // 3. Direct Raw ESC/POS Spooler Fallback
           if (!printed && window.electron.printWindowsRaw) {
             try {
               const rawEscPos = generateLocalEscPosReceipt(orderData, cartItems, user || {}, receiptSettings);
@@ -2640,7 +2653,8 @@ export default function POS({
                   items: cartItems,
                   printer_id: targetPrn.id,
                   payload_base64: base64Payload,
-                  print_type: 'RECEIPT'
+                  print_type: 'RECEIPT',
+                  receipt_format: receiptSettings?.receipt_format || 'standard'
                 }
               });
 
@@ -2670,7 +2684,8 @@ export default function POS({
                   order: orderData,
                   items: cartItems,
                   payload_base64: base64Payload,
-                  print_type: 'RECEIPT'
+                  print_type: 'RECEIPT',
+                  receipt_format: receiptSettings?.receipt_format || 'standard'
                 }
               });
               const resData = await printRes.json().catch(() => ({}));

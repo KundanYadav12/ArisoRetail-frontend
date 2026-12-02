@@ -1,9 +1,41 @@
+import { computeCompactReceiptData } from './receiptTemplates.js';
+
 /**
  * Helper to generate professional, printed-receipt-styled WhatsApp messages for customers.
  */
 export function formatWhatsAppReceipt(orderData, receiptSettings = {}) {
   const order = orderData.order || orderData;
   const items = orderData.items || order.items || [];
+
+  if ((receiptSettings?.receipt_format || 'standard') === 'compact_mrp') {
+    const data = computeCompactReceiptData(order, items, {}, receiptSettings);
+    const lines = [];
+    lines.push(`*${data.storeName.toUpperCase()}*`);
+    if (data.phone) lines.push(`Mob: ${data.phone}`);
+    if (data.address) lines.push(`${data.address}`);
+    if (data.includeGstBlock && data.gstNumber) lines.push(`GSTIN: ${data.gstNumber}`);
+    lines.push(`No: ${data.billNo} | Dt: ${data.dtStr}`);
+    lines.push(`------------------------------------`);
+    data.items.forEach(it => {
+      lines.push(`${it.sn}. *${it.name}*${it.code ? ` [${it.code}]` : ''}`);
+      lines.push(`   Qty: ${it.qtyDisplay} | MRP: ₹${it.mrpDisplay} | *Amt: ₹${it.amountDisplay}*`);
+    });
+    lines.push(`------------------------------------`);
+    if (data.discountAmount > 0) lines.push(`Discount: -₹${data.discountAmount.toFixed(2)}`);
+    if (data.includeGstBlock && data.taxAmount > 0) {
+      lines.push(data.taxType === 'inter'
+        ? `IGST: ₹${data.taxAmount.toFixed(2)}`
+        : `CGST+SGST: ₹${(data.taxAmount / 2).toFixed(2)} + ₹${(data.taxAmount / 2).toFixed(2)}`);
+    }
+    lines.push(`*Total (${data.paymentLabel} | Qty: ${data.totalQty}): ₹${data.totalAmount.toFixed(2)}*`);
+    if (data.showMrpSavings && data.mrpSavings > 0.009) {
+      lines.push(`You Saved (Rs.): ${data.mrpSavings.toFixed(2)}`);
+    }
+    if (data.showThankYou && data.thankYouMessage) {
+      lines.push(`_${data.thankYouMessage}_`);
+    }
+    return lines.join('\n');
+  }
 
   const restName = receiptSettings.restaurant_name || 'RESTAURANT POS';
   const branchName = receiptSettings.branch_name || '';

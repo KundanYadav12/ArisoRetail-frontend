@@ -1,4 +1,5 @@
 import { resolveImageUrl } from './api.js';
+import { RECEIPT_TEMPLATES } from './receiptTemplates.js';
 
 /**
  * Formats a date value into dd/mm/yy, hh:mm:ss a (e.g. 12/09/26, 10:43:18 AM).
@@ -143,8 +144,11 @@ export async function convertImageUrlToEscPosRaster(imageUrl, is2Inch = false) {
  */
 export function generateLocalHtmlReceipt(order, items, restaurant, receiptSettings = null) {
   const s = receiptSettings || {};
-  const isGstEnabled = s.gst_enabled === 1 || s.gst_enabled === true || s.gst_enabled === 'true';
   const is2Inch = is2InchPaper(s);
+  if (s.receipt_format === 'compact_mrp') {
+    return RECEIPT_TEMPLATES.compact_mrp.renderHtml(order, items, restaurant, s, is2Inch);
+  }
+  const isGstEnabled = s.gst_enabled === 1 || s.gst_enabled === true || s.gst_enabled === 'true';
 
   // Safe thermal printable widths: 80mm paper = 65mm safe printable (avoids 72mm hardware right-edge clipping), 58mm paper = 42mm max printable
   // Centered with equal left and right margins across the thermal paper roll
@@ -533,8 +537,11 @@ export function generateLocalHtmlReceipt(order, items, restaurant, receiptSettin
  */
 export function generateLocalEscPosReceipt(order, items, restaurant, receiptSettings = null) {
   const s = receiptSettings || {};
-  const isGstEnabled = s.gst_enabled === 1 || s.gst_enabled === true || s.gst_enabled === 'true';
   const is2Inch = is2InchPaper(s);
+  if (s.receipt_format === 'compact_mrp') {
+    return RECEIPT_TEMPLATES.compact_mrp.renderEscPosRaster(order, items, restaurant, s, is2Inch);
+  }
+  const isGstEnabled = s.gst_enabled === 1 || s.gst_enabled === true || s.gst_enabled === 'true';
   const cols = is2Inch ? 32 : 42;
   const divider = '-'.repeat(cols) + '\n';
   const doubleDivider = '='.repeat(cols) + '\n';
