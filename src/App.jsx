@@ -28,15 +28,40 @@ import { ArrowRightLeft, Tag, ChevronDown, MoreHorizontal, X, ShieldAlert, Alert
 import AppUpdateModal from './components/AppUpdateModal';
 import { checkAppVersionUpdate } from './utils/updateService';
 
+// Auto-recover from stale Vite chunk hashes after a new production deployment
+const lazyWithRetry = (importFn) =>
+  React.lazy(async () => {
+    try {
+      return await importFn();
+    } catch (err) {
+      const msg = String(err?.message || err || '');
+      const isChunkError =
+        msg.includes('Failed to fetch dynamically imported module') ||
+        msg.includes('Importing a module script failed') ||
+        msg.includes('Loading chunk') ||
+        msg.includes('error loading dynamically imported module');
+
+      if (isChunkError && typeof window !== 'undefined') {
+        const lastReload = Number(sessionStorage.getItem('ariso_chunk_reload_at') || 0);
+        if (Date.now() - lastReload > 10000) {
+          sessionStorage.setItem('ariso_chunk_reload_at', String(Date.now()));
+          window.location.reload();
+          return new Promise(() => {}); // Wait for reload
+        }
+      }
+      throw err;
+    }
+  });
+
 // Code-split heavy views to prevent network congestion & ERR_INSUFFICIENT_RESOURCES
-const AdminPanel = React.lazy(() => import('./pages/AdminPanel'));
-const SuperAdminPanel = React.lazy(() => import('./pages/SuperAdminPanel'));
-const StorefrontApp = React.lazy(() => import('./storefront/StorefrontApp'));
-const CashierDashboard = React.lazy(() => import('./pages/CashierDashboard'));
-const DayEndDashboard = React.lazy(() => import('./components/day_end/DayEndDashboard'));
-const PaymentReconciliationSuite = React.lazy(() => import('./components/finance/PaymentReconciliationSuite'));
-const SuperBillBilling = React.lazy(() => import('./pages/SuperBillBilling'));
-const SuperBillItems = React.lazy(() => import('./pages/SuperBillItems'));
+const AdminPanel = lazyWithRetry(() => import('./pages/AdminPanel'));
+const SuperAdminPanel = lazyWithRetry(() => import('./pages/SuperAdminPanel'));
+const StorefrontApp = lazyWithRetry(() => import('./storefront/StorefrontApp'));
+const CashierDashboard = lazyWithRetry(() => import('./pages/CashierDashboard'));
+const DayEndDashboard = lazyWithRetry(() => import('./components/day_end/DayEndDashboard'));
+const PaymentReconciliationSuite = lazyWithRetry(() => import('./components/finance/PaymentReconciliationSuite'));
+const SuperBillBilling = lazyWithRetry(() => import('./pages/SuperBillBilling'));
+const SuperBillItems = lazyWithRetry(() => import('./pages/SuperBillItems'));
 import ChangePasswordModal from './components/ChangePasswordModal';
 import LanguageSelectorModal from './components/LanguageSelectorModal';
 import KeyboardHelpModal from './components/KeyboardHelpModal';

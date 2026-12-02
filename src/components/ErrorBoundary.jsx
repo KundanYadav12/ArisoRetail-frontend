@@ -12,6 +12,20 @@ export class ErrorBoundary extends React.Component {
 
   componentDidCatch(error, errorInfo) {
     console.error('[Ariso POS ErrorBoundary]', error, errorInfo);
+    const msg = String(error?.message || error || '');
+    const isChunkError =
+      msg.includes('Failed to fetch dynamically imported module') ||
+      msg.includes('Importing a module script failed') ||
+      msg.includes('Loading chunk');
+
+    if (isChunkError && typeof window !== 'undefined') {
+      const lastReload = Number(sessionStorage.getItem('ariso_chunk_reload_at') || 0);
+      if (Date.now() - lastReload > 10000) {
+        sessionStorage.setItem('ariso_chunk_reload_at', String(Date.now()));
+        window.location.reload();
+        return;
+      }
+    }
     this.setState({ errorInfo });
   }
 
