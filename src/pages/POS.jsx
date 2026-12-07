@@ -77,6 +77,7 @@ import {
   safeUtf8ToBase64,
   printHtmlSilentlyViaIframe
 } from '../utils/localReceiptGenerator';
+import { getReceiptTemplate } from '../utils/receiptTemplates';
 import { calculateDocumentTax, resolvePlaceOfSupply, validateGstin } from '../utils/gstCalculator';
 
 export default function POS({
@@ -404,6 +405,16 @@ export default function POS({
   const [localReceiptSettings, localSetReceiptSettings] = useState(null);
   const receiptSettings = sharedReceiptSettings !== undefined ? sharedReceiptSettings : localReceiptSettings;
   const setReceiptSettings = sharedSetReceiptSettings !== undefined ? sharedSetReceiptSettings : localSetReceiptSettings;
+
+  useEffect(() => {
+    const handleReceiptUpdated = (e) => {
+      if (e.detail && typeof e.detail === 'object') {
+        setReceiptSettings(e.detail);
+      }
+    };
+    window.addEventListener('receipt_settings_updated', handleReceiptUpdated);
+    return () => window.removeEventListener('receipt_settings_updated', handleReceiptUpdated);
+  }, [setReceiptSettings]);
 
   const [localTaxType, localSetTaxType] = useState('intra');
   const taxType = sharedTaxType !== undefined ? sharedTaxType : localTaxType;
@@ -2579,7 +2590,8 @@ export default function POS({
       try {
         if (window.electron) {
           const targetPrinterName = receiptSettings?.default_printer_name || defaultReceiptPrn?.name || '';
-          const isCompactRaster = (receiptSettings?.receipt_format || 'standard') === 'compact_mrp';
+          const receiptTpl = getReceiptTemplate(receiptSettings?.receipt_format);
+          const isCompactRaster = receiptTpl.isRasterEscPos;
           let printed = false;
           let lastErr = null;
 

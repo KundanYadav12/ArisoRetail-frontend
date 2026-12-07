@@ -38,7 +38,7 @@ export function formatCompactPaymentMode(order = {}) {
           return entries.map(([k, v]) => `${k.toUpperCase()}: ${parseFloat(v).toFixed(0)}`).join(' / ');
         }
       }
-    } catch (_) {}
+    } catch (_) { }
   }
   const raw = String(order.payment_mode || 'CASH').toUpperCase();
   if (['DUE', 'UDHAR', 'CREDIT'].includes(raw)) return 'CREDIT';
@@ -182,12 +182,12 @@ export function generateCompactHtmlReceipt(order, items, restaurant, settings = 
       <table>
         <thead>
           <tr>
-            <th style="border:1px solid #000; padding:2px; width:8%; text-align:center;">Sn</th>
-            <th style="border:1px solid #000; padding:2px 3px; width:36%; text-align:left;">Particulars</th>
-            <th style="border:1px solid #000; padding:2px; width:13%; text-align:center;">Code</th>
-            <th style="border:1px solid #000; padding:2px; width:13%; text-align:right;">Qty</th>
-            <th style="border:1px solid #000; padding:2px; width:14%; text-align:right;">M.R.P.</th>
-            <th style="border:1px solid #000; padding:2px 3px; width:16%; text-align:right;">Amount</th>
+            <th style="border:1px solid #000; padding:2px 1px; width:7%; text-align:center;">Sn</th>
+            <th style="border:1px solid #000; padding:2px 3px; width:31%; text-align:left;">Particulars</th>
+            <th style="border:1px solid #000; padding:2px 1px; width:14%; text-align:center;">Code</th>
+            <th style="border:1px solid #000; padding:2px 2px; width:16%; text-align:right; white-space:nowrap;">Qty</th>
+            <th style="border:1px solid #000; padding:2px 2px; width:14%; text-align:right; white-space:nowrap;">M.R.P.</th>
+            <th style="border:1px solid #000; padding:2px 2px; width:18%; text-align:right; white-space:nowrap;">Amount</th>
           </tr>
         </thead>
         <tbody>
