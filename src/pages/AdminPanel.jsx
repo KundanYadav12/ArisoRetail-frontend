@@ -24,8 +24,9 @@ import OnlineStoreManager from '../components/online_store/OnlineStoreManager';
 import AdminSidebar from '../components/AdminSidebar';
 import { openWhatsAppShare } from '../utils/whatsappHelper';
 import { generateLocalHtmlReceipt, generateLocalHtmlKot, generateLocalEscPosReceipt, generateLocalEscPosKot, safeUtf8ToBase64, is2InchPaper, formatReceiptDateTime, printHtmlSilentlyViaIframe } from '../utils/localReceiptGenerator';
-import { listReceiptTemplates, computeCompactReceiptData } from '../utils/receiptTemplates';
+import { listReceiptTemplates, computeCompactReceiptData, getReceiptTemplate } from '../utils/receiptTemplates';
 import { db } from '../utils/offlineDb';
+import { getTenantItem, setTenantItem } from '../utils/storageNamespace';
 import { getISTDateString } from '../utils/dateUtils';
 import { checkAgentHealth, testAgentPrint, getAgentPrinters } from '../utils/printAgentService';
 
@@ -783,7 +784,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
     show_tax_details: 1,
     show_payment_details: 1,
     show_footer_notes: 1,
-    receipt_format: 'standard',
+    receipt_format: null,
     show_address: 1,
     show_thank_you: 0,
     show_gst_summary: 0,
@@ -797,6 +798,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
 
   const [receiptPreviewMode, setReceiptPreviewMode] = useState('receipt'); // 'receipt' or 'kot'
   const [savingReceiptSettings, setSavingReceiptSettings] = useState(false);
+  const [loadingReceiptSettings, setLoadingReceiptSettings] = useState(true);
   const [testingPrint, setTestingPrint] = useState(false);
   const [printAsMenuAnchor, setPrintAsMenuAnchor] = useState(null);
 
@@ -1457,29 +1459,45 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
     setError('');
     try {
       // Always fetch latest receipt & GST settings from DB on mount/tab change to guarantee persistence
+      setLoadingReceiptSettings(true);
       try {
         const settingsRes = await apiFetch('/api/settings/receipt');
         if (settingsRes.ok) {
-          const settingsData = await settingsRes.json();
+          const rawData = await settingsRes.json();
+          const settingsData = { ...rawData, receipt_format: rawData?.receipt_format || 'standard' };
           setReceiptSettings(settingsData);
           setWorkflowDraft(buildWorkflowDraft(settingsData));
           setPermissionsDraft(buildPermissionsDraft(settingsData));
           db.settings.put({ key: 'receipt_settings', value: settingsData }).catch(() => {});
+          try { setTenantItem('ariso_offline_receipt_settings', JSON.stringify(settingsData)); } catch (_) {}
+          window.dispatchEvent(new CustomEvent('receipt_settings_updated', { detail: settingsData }));
         } else {
           const localRec = await db.settings.get('receipt_settings').catch(() => null);
-          if (localRec?.value) {
-            setReceiptSettings(localRec.value);
-            setWorkflowDraft(buildWorkflowDraft(localRec.value));
-            setPermissionsDraft(buildPermissionsDraft(localRec.value));
+          const lsRaw = !localRec?.value ? getTenantItem('ariso_offline_receipt_settings') : null;
+          const fallbackVal = localRec?.value || (lsRaw ? JSON.parse(lsRaw) : null);
+          if (fallbackVal) {
+            const hydrated = { ...fallbackVal, receipt_format: fallbackVal.receipt_format || 'standard' };
+            setReceiptSettings(hydrated);
+            setWorkflowDraft(buildWorkflowDraft(hydrated));
+            setPermissionsDraft(buildPermissionsDraft(hydrated));
+          } else {
+            setReceiptSettings(prev => ({ ...prev, receipt_format: prev.receipt_format || 'standard' }));
           }
         }
       } catch (_) {
         const localRec = await db.settings.get('receipt_settings').catch(() => null);
-        if (localRec?.value) {
-          setReceiptSettings(localRec.value);
-          setWorkflowDraft(buildWorkflowDraft(localRec.value));
-          setPermissionsDraft(buildPermissionsDraft(localRec.value));
+        const lsRaw = !localRec?.value ? getTenantItem('ariso_offline_receipt_settings') : null;
+        const fallbackVal = localRec?.value || (lsRaw ? JSON.parse(lsRaw) : null);
+        if (fallbackVal) {
+          const hydrated = { ...fallbackVal, receipt_format: fallbackVal.receipt_format || 'standard' };
+          setReceiptSettings(hydrated);
+          setWorkflowDraft(buildWorkflowDraft(hydrated));
+          setPermissionsDraft(buildPermissionsDraft(hydrated));
+        } else {
+          setReceiptSettings(prev => ({ ...prev, receipt_format: prev.receipt_format || 'standard' }));
         }
+      } finally {
+        setLoadingReceiptSettings(false);
       }
 
       if (activeTab === 0) {
@@ -1627,29 +1645,41 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
         }
       } else if (activeTab === 7) {
         handleRefreshSystemPrinters(false);
+        setLoadingReceiptSettings(true);
         try {
           const settingsRes = await apiFetch('/api/settings/receipt');
           if (settingsRes.ok) {
-            const settingsData = await settingsRes.json();
+            const rawData = await settingsRes.json();
+            const settingsData = { ...rawData, receipt_format: rawData?.receipt_format || 'standard' };
             setReceiptSettings(settingsData);
             setWorkflowDraft(buildWorkflowDraft(settingsData));
             setPermissionsDraft(buildPermissionsDraft(settingsData));
             await db.settings.put({ key: 'receipt_settings', value: settingsData }).catch(() => {});
+            try { setTenantItem('ariso_offline_receipt_settings', JSON.stringify(settingsData)); } catch (_) {}
+            window.dispatchEvent(new CustomEvent('receipt_settings_updated', { detail: settingsData }));
           } else {
             const local = await db.settings.get('receipt_settings').catch(() => null);
-            if (local && local.value) {
-              setReceiptSettings(local.value);
-              setWorkflowDraft(buildWorkflowDraft(local.value));
-              setPermissionsDraft(buildPermissionsDraft(local.value));
+            const lsRaw = !local?.value ? getTenantItem('ariso_offline_receipt_settings') : null;
+            const fallbackVal = local?.value || (lsRaw ? JSON.parse(lsRaw) : null);
+            if (fallbackVal) {
+              const hydrated = { ...fallbackVal, receipt_format: fallbackVal.receipt_format || 'standard' };
+              setReceiptSettings(hydrated);
+              setWorkflowDraft(buildWorkflowDraft(hydrated));
+              setPermissionsDraft(buildPermissionsDraft(hydrated));
             }
           }
         } catch (_) {
           const local = await db.settings.get('receipt_settings').catch(() => null);
-          if (local && local.value) {
-            setReceiptSettings(local.value);
-            setWorkflowDraft(buildWorkflowDraft(local.value));
-            setPermissionsDraft(buildPermissionsDraft(local.value));
+          const lsRaw = !local?.value ? getTenantItem('ariso_offline_receipt_settings') : null;
+          const fallbackVal = local?.value || (lsRaw ? JSON.parse(lsRaw) : null);
+          if (fallbackVal) {
+            const hydrated = { ...fallbackVal, receipt_format: fallbackVal.receipt_format || 'standard' };
+            setReceiptSettings(hydrated);
+            setWorkflowDraft(buildWorkflowDraft(hydrated));
+            setPermissionsDraft(buildPermissionsDraft(hydrated));
           }
+        } finally {
+          setLoadingReceiptSettings(false);
         }
       } else if (activeTab === 9) {
         const usersRes = await apiFetch('/api/auth/users');
@@ -2042,19 +2072,32 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
       }
 
       // Persist locally in Dexie IndexedDB & localStorage immediately for offline support
-      await db.settings.put({ key: 'receipt_settings', value: receiptSettings }).catch(() => {});
+      let finalSettings = { ...receiptSettings };
+      await db.settings.put({ key: 'receipt_settings', value: finalSettings }).catch(() => {});
       try {
-        localStorage.setItem('receipt_settings', JSON.stringify(receiptSettings));
+        localStorage.setItem('receipt_settings', JSON.stringify(finalSettings));
+        setTenantItem('ariso_offline_receipt_settings', JSON.stringify(finalSettings));
       } catch (_) {}
 
       if (res && res.ok) {
         const data = await res.json();
         const updated = data.settings || data;
-        setReceiptSettings(updated);
-        setWorkflowDraft(buildWorkflowDraft(updated));
-        setPermissionsDraft(buildPermissionsDraft(updated));
-        await db.settings.put({ key: 'receipt_settings', value: updated }).catch(() => {});
+        finalSettings = {
+          ...receiptSettings,
+          ...updated,
+          receipt_format: updated?.receipt_format || receiptSettings.receipt_format || 'standard'
+        };
+        setReceiptSettings(finalSettings);
+        setWorkflowDraft(buildWorkflowDraft(finalSettings));
+        setPermissionsDraft(buildPermissionsDraft(finalSettings));
+        await db.settings.put({ key: 'receipt_settings', value: finalSettings }).catch(() => {});
+        try {
+          localStorage.setItem('receipt_settings', JSON.stringify(finalSettings));
+          setTenantItem('ariso_offline_receipt_settings', JSON.stringify(finalSettings));
+        } catch (_) {}
       }
+
+      window.dispatchEvent(new CustomEvent('receipt_settings_updated', { detail: finalSettings }));
 
       // Update local session & header identity
       const currentUser = JSON.parse(localStorage.getItem('ARISO_RETAIL_USER') || '{}');
@@ -2103,7 +2146,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
       const targetPrinterName = receiptSettings.default_printer_name || '';
       const paperSize = receiptSettings.paper_size || '80mm';
       const printEngine = receiptSettings.print_engine || 'auto';
-      const isCompactFormat = (receiptSettings.receipt_format || 'standard') === 'compact_mrp';
+      const isCompactFormat = getReceiptTemplate(receiptSettings.receipt_format).isRasterEscPos;
 
       if (window.electron) {
         if (isKot) {
@@ -2248,7 +2291,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
         ? { ...receiptSettings, receipt_format: formatOverride }
         : receiptSettings;
       const effectivePaperSize = is2InchPaper(effectiveSettings, targetPrinterName) ? '58mm' : (effectiveSettings?.paper_size || '80mm');
-      const isCompactRaster = (effectiveSettings?.receipt_format || 'standard') === 'compact_mrp';
+      const isCompactRaster = getReceiptTemplate(effectiveSettings?.receipt_format).isRasterEscPos;
       let printed = false;
       let lastPrintErr = null;
 
@@ -2837,8 +2880,11 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
         const rawEscPos = generateLocalEscPosReceipt(testOrder, testItems, user || {}, receiptSettings);
         const base64Payload = safeUtf8ToBase64(rawEscPos);
         const htmlReceipt = generateLocalHtmlReceipt(testOrder, testItems, user || {}, receiptSettings);
+        const isCompactRaster = getReceiptTemplate(receiptSettings?.receipt_format).isRasterEscPos;
 
-        if (window.electron.printThermalReceipt) {
+        if (isCompactRaster && window.electron.printWindowsRaw) {
+          await window.electron.printWindowsRaw(printerTarget, base64Payload);
+        } else if (!isCompactRaster && window.electron.printThermalReceipt) {
           await window.electron.printThermalReceipt(printerTarget, testOrder, testItems, user || {}, receiptSettings);
         } else if (window.electron.printWindowsRaw) {
           await window.electron.printWindowsRaw(printerTarget, base64Payload);
@@ -4690,15 +4736,21 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                       </Typography>
                       <Chip
                         size="small"
-                        label={(receiptSettings.receipt_format || 'standard') === 'compact_mrp' ? 'Compact MRP Bill' : 'Standard (Default)'}
-                        color={(receiptSettings.receipt_format || 'standard') === 'compact_mrp' ? 'primary' : 'default'}
+                        label={loadingReceiptSettings || !receiptSettings.receipt_format ? 'Loading...' : getReceiptTemplate(receiptSettings.receipt_format).name}
+                        color={receiptSettings.receipt_format === 'compact_mrp' ? 'primary' : 'default'}
                         sx={{ fontWeight: 700 }}
                       />
                     </Box>
 
+                    {loadingReceiptSettings || !receiptSettings.receipt_format ? (
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, py: 3, justifyContent: 'center' }}>
+                        <CircularProgress size={20} />
+                        <Typography variant="body2" color="text.secondary">Loading saved receipt format...</Typography>
+                      </Box>
+                    ) : (
                     <Grid container spacing={2}>
                       {listReceiptTemplates().map((tpl) => {
-                        const isSelected = (receiptSettings.receipt_format || 'standard') === tpl.id;
+                        const isSelected = getReceiptTemplate(receiptSettings.receipt_format).id === tpl.id;
                         return (
                           <Grid size={{ xs: 12, sm: 6 }} key={tpl.id}>
                             <Box
@@ -4783,8 +4835,9 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                         );
                       })}
                     </Grid>
+                    )}
 
-                    {(receiptSettings.receipt_format || 'standard') === 'compact_mrp' &&
+                    {getReceiptTemplate(receiptSettings.receipt_format).id === 'compact_mrp' &&
                       Number(receiptSettings.gst_enabled !== undefined ? receiptSettings.gst_enabled : 1) === 1 &&
                       Boolean((receiptSettings.gst_number || '').trim()) && (
                       <Alert severity="warning" sx={{ borderRadius: 2 }}>
@@ -5804,15 +5857,15 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                             <span>Dt: {compact.dtStr}</span>
                           </Box>
 
-                          <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', fontSize: receiptSettings.paper_size === '58mm' ? '9px' : '10.5px' }}>
+                          <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed', fontSize: receiptSettings.paper_size === '58mm' ? '8.5px' : '9.5px' }}>
                             <thead>
                               <tr>
-                                <th style={{ border: '1px solid #000', padding: '2px', width: '9%', textAlign: 'center' }}>Sn</th>
-                                <th style={{ border: '1px solid #000', padding: '2px 3px', width: '35%', textAlign: 'left' }}>Particulars</th>
-                                <th style={{ border: '1px solid #000', padding: '2px', width: '14%', textAlign: 'center' }}>Code</th>
-                                <th style={{ border: '1px solid #000', padding: '2px', width: '13%', textAlign: 'right' }}>Qty</th>
-                                <th style={{ border: '1px solid #000', padding: '2px', width: '14%', textAlign: 'right' }}>M.R.P.</th>
-                                <th style={{ border: '1px solid #000', padding: '2px 3px', width: '15%', textAlign: 'right' }}>Amount</th>
+                                <th style={{ border: '1px solid #000', padding: '2px 1px', width: '7%', textAlign: 'center' }}>Sn</th>
+                                <th style={{ border: '1px solid #000', padding: '2px 3px', width: '31%', textAlign: 'left' }}>Particulars</th>
+                                <th style={{ border: '1px solid #000', padding: '2px 1px', width: '14%', textAlign: 'center' }}>Code</th>
+                                <th style={{ border: '1px solid #000', padding: '2px 2px', width: '16%', textAlign: 'right', whiteSpace: 'nowrap' }}>Qty</th>
+                                <th style={{ border: '1px solid #000', padding: '2px 2px', width: '14%', textAlign: 'right', whiteSpace: 'nowrap' }}>M.R.P.</th>
+                                <th style={{ border: '1px solid #000', padding: '2px 2px', width: '18%', textAlign: 'right', whiteSpace: 'nowrap' }}>Amount</th>
                               </tr>
                             </thead>
                             <tbody>

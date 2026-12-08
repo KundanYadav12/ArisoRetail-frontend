@@ -46,7 +46,7 @@ const lazyWithRetry = (importFn) =>
         if (Date.now() - lastReload > 10000) {
           sessionStorage.setItem('ariso_chunk_reload_at', String(Date.now()));
           window.location.reload();
-          return new Promise(() => {}); // Wait for reload
+          return new Promise(() => { }); // Wait for reload
         }
       }
       throw err;
@@ -72,7 +72,8 @@ import { applyThemeToCssVariables } from './utils/themePresets';
 
 import { LanguageProvider } from './locales/LanguageContext';
 import { SyncService } from './utils/syncService';
-import { runCacheIsolationMigration } from './utils/storageNamespace';
+import { db } from './utils/offlineDb';
+import { runCacheIsolationMigration, getTenantItem, setTenantItem } from './utils/storageNamespace';
 import retailLogo from './assets/retail-logo.png';
 
 const VALID_VIEWS = [
@@ -188,7 +189,7 @@ export default function App() {
       const savedUserStr = localStorage.getItem('ARISO_RETAIL_USER') || localStorage.getItem('pos_user');
       let parsedUser = null;
       if (savedUserStr) {
-        try { parsedUser = JSON.parse(savedUserStr); } catch (_) {}
+        try { parsedUser = JSON.parse(savedUserStr); } catch (_) { }
       }
       const isSuper = parsedUser && (parsedUser.role === 'super_admin' || parsedUser.role === 'superadmin');
 
@@ -233,7 +234,7 @@ export default function App() {
       if (savedView && VALID_VIEWS.includes(savedView)) {
         return savedView;
       }
-    } catch (e) {}
+    } catch (e) { }
     return 'pos';
   });
   const [storeSubdomain, setStoreSubdomain] = useState(() => detectStoreSubdomain());
@@ -297,7 +298,7 @@ export default function App() {
           setUpdateInfo(res);
           setUpdateModalOpen(true);
         }
-      } catch (_) {}
+      } catch (_) { }
     }, 3500);
 
     const intervalTimer = setInterval(async () => {
@@ -307,7 +308,7 @@ export default function App() {
           setUpdateInfo(res);
           setUpdateModalOpen(true);
         }
-      } catch (_) {}
+      } catch (_) { }
     }, 60 * 60 * 1000);
 
     const handleRemoteUpdateNotice = async () => {
@@ -317,7 +318,7 @@ export default function App() {
           setUpdateInfo(res);
           setUpdateModalOpen(true);
         }
-      } catch (_) {}
+      } catch (_) { }
     };
 
     window.addEventListener('ariso_check_update', handleRemoteUpdateNotice);
@@ -346,7 +347,7 @@ export default function App() {
       } else {
         localStorage.removeItem('ariso_pos_cart');
       }
-    } catch (_) {}
+    } catch (_) { }
   }, [cart]);
   const [discountType, setDiscountType] = useState('percentage');
   const [discountValue, setDiscountValue] = useState('0');
@@ -376,7 +377,7 @@ export default function App() {
     try {
       window.history.replaceState(null, '', '#/login');
       window.location.hash = '#/login';
-    } catch (_) {}
+    } catch (_) { }
   };
 
   // Global Session Pricing Mode: 'retail' | 'wholesale'
@@ -458,7 +459,7 @@ export default function App() {
       localStorage.removeItem('ariso_pos_cart');
       try {
         window.history.replaceState(null, '', window.location.pathname);
-      } catch (_) {}
+      } catch (_) { }
       setUser(null);
       setToken('');
     }
@@ -475,7 +476,7 @@ export default function App() {
           const searchPart = window.location.hash.includes('?') ? `?${window.location.hash.split('?')[1]}` : '';
           window.history.replaceState(null, '', `#/${currentView}${searchPart}`);
         }
-      } catch (e) {}
+      } catch (e) { }
     }
   }, [currentView]);
 
@@ -487,7 +488,7 @@ export default function App() {
         if (cleanHash && VALID_VIEWS.includes(cleanHash)) {
           setCurrentView(cleanHash);
         }
-      } catch (e) {}
+      } catch (e) { }
     };
     window.addEventListener('hashchange', handleHashChange);
     return () => window.removeEventListener('hashchange', handleHashChange);
@@ -524,7 +525,7 @@ export default function App() {
             }
             // Background preload / sync catalog (store tenants only)
             if (!['super_admin', 'superadmin'].includes(data.user?.role)) {
-              SyncService.downloadLatestCatalog(savedToken).catch(() => {});
+              SyncService.downloadLatestCatalog(savedToken).catch(() => { });
             }
           } else if (res && (res.status === 401 || res.status === 403)) {
             console.warn('[Session Sync] Server returned status', res.status, '- session is expired or invalid. Resetting to login.');
@@ -559,7 +560,7 @@ export default function App() {
       // 1. Cancel background auto-sync and intervals immediately
       try {
         SyncService.stopAutoSync();
-      } catch (_) {}
+      } catch (_) { }
 
       // 2. Clear credentials and session tokens from storage immediately
       try {
@@ -576,12 +577,12 @@ export default function App() {
         localStorage.removeItem('ariso_admin_gst_subtab');
         localStorage.removeItem('ariso_pos_cart');
         sessionStorage.clear();
-      } catch (_) {}
+      } catch (_) { }
 
       // 3. Update router hash to #/login with replaceState so Back cannot re-enter protected routes
       try {
         window.history.replaceState(null, '', '#/login');
-      } catch (_) {}
+      } catch (_) { }
 
       // 4. Immediately clear React auth state to switch directly to the Login page
       setUser(null);
@@ -665,18 +666,66 @@ export default function App() {
       setReceiptSettings(null);
       return;
     }
+
+    const hydrateCachedReceipt = async () => {
+      try {
+        const cached = await db.settings.get('receipt_settings').catch(() => null);
+        if (cached?.value) {
+          setReceiptSettings(prev => prev || cached.value);
+          return;
+        }
+        const lsRaw = getTenantItem('ariso_offline_receipt_settings');
+        if (lsRaw) {
+          const parsed = JSON.parse(lsRaw);
+          if (parsed && typeof parsed === 'object') {
+            setReceiptSettings(prev => prev || parsed);
+          }
+        }
+      } catch (_) {}
+    };
+
     const fetchReceipt = async () => {
       try {
         const res = await apiFetch('/api/settings/receipt');
         if (res.ok) {
           const data = await res.json();
           setReceiptSettings(data);
+          await db.settings.put({ key: 'receipt_settings', value: data }).catch(() => {});
+          try {
+            setTenantItem('ariso_offline_receipt_settings', JSON.stringify(data));
+          } catch (_) {}
         }
       } catch (err) {
         console.warn('[App] Failed to fetch receipt settings:', err);
       }
     };
-    fetchReceipt();
+
+    hydrateCachedReceipt().then(fetchReceipt);
+
+    const handleReceiptUpdated = (e) => {
+      if (e.detail && typeof e.detail === 'object') {
+        setReceiptSettings(e.detail);
+      }
+    };
+    const handleFocusRefresh = () => {
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        fetchReceipt();
+      }
+    };
+    const handleVisibilityRefresh = () => {
+      if (document.visibilityState === 'visible') {
+        handleFocusRefresh();
+      }
+    };
+
+    window.addEventListener('receipt_settings_updated', handleReceiptUpdated);
+    window.addEventListener('focus', handleFocusRefresh);
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
+    return () => {
+      window.removeEventListener('receipt_settings_updated', handleReceiptUpdated);
+      window.removeEventListener('focus', handleFocusRefresh);
+      document.removeEventListener('visibilitychange', handleVisibilityRefresh);
+    };
   }, [token]);
 
   const [primaryColor, setPrimaryColor] = useState('#f97316');
@@ -957,7 +1006,7 @@ export default function App() {
     try {
       const active = document.activeElement;
       if (active && active !== document.body && el && el.contains(active)) active.blur();
-    } catch (_) {}
+    } catch (_) { }
 
     const isAllowedTarget = (target) =>
       target && target.closest && target.closest('header, [role="presentation"], [data-expiry-allow]');
@@ -1113,541 +1162,594 @@ export default function App() {
   return (
     <LanguageProvider>
       <NotificationProvider>
-      <DataRefreshProvider token={token}>
-      <ThemeProvider theme={muiTheme}>
-        <CssBaseline />
+        <DataRefreshProvider token={token}>
+          <ThemeProvider theme={muiTheme}>
+            <CssBaseline />
 
-        <ChangePasswordModal
-          open={Boolean(user?.must_change_password)}
-          onPasswordChanged={(updatedUser) => setUser(updatedUser)}
-        />
-        <LanguageSelectorModal
-          isOpen={languageModalVisible}
-          onClose={() => setLanguageModalVisible(false)}
-        />
-        <KeyboardHelpModal
-          isOpen={keyboardHelpVisible}
-          onClose={() => setKeyboardHelpVisible(false)}
-        />
+            <ChangePasswordModal
+              open={Boolean(user?.must_change_password)}
+              onPasswordChanged={(updatedUser) => setUser(updatedUser)}
+            />
+            <LanguageSelectorModal
+              isOpen={languageModalVisible}
+              onClose={() => setLanguageModalVisible(false)}
+            />
+            <KeyboardHelpModal
+              isOpen={keyboardHelpVisible}
+              onClose={() => setKeyboardHelpVisible(false)}
+            />
 
-        <Box sx={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', overflow: 'hidden' }}>
-          {/* Header Bar */}
-          {!posFocusMode && (
-            <AppBar
-              position="static"
-              color="default"
-              elevation={0}
-              sx={{
-                bgcolor: 'background.paper',
-                borderBottom: '1px solid',
-                borderColor: 'divider',
-                position: isAccountExpired ? 'relative' : undefined,
-                zIndex: (theme) => theme.zIndex.appBar
-              }}
-            >
-              <Toolbar
-                variant="dense"
-                disableGutters
-                sx={{
-                  height: { xs: 52, md: 56 },
-                  minHeight: { xs: 52, md: 56 },
-                  maxHeight: { xs: 52, md: 56 },
-                  px: { xs: 1.5, sm: 2, lg: 3 },
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: { xs: 1, sm: 1.5, lg: 2 }
-                }}
-              >
-                {/* 1. Left Side: Brand Logo & Full Business Name */}
-                <Box
+            <Box sx={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', overflow: 'hidden' }}>
+              {/* Header Bar */}
+              {!posFocusMode && (
+                <AppBar
+                  position="static"
+                  color="default"
+                  elevation={0}
                   sx={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 1.25,
-                    flexShrink: 0,
-                    cursor: 'pointer',
-                    userSelect: 'none'
-                  }}
-                  onClick={() => {
-                    if (hasPosPermission) setCurrentView('pos');
-                    else if (isSuperAdmin) setCurrentView('superadmin');
+                    bgcolor: 'background.paper',
+                    borderBottom: '1px solid',
+                    borderColor: 'divider',
+                    position: isAccountExpired ? 'relative' : undefined,
+                    zIndex: (theme) => theme.zIndex.appBar
                   }}
                 >
-                  <Box
-                    component="img"
-                    src={isSuperAdmin ? retailLogo : (resolveImageUrl(user?.restaurant_logo_url) || retailLogo)}
-                    alt="Ariso Retail"
+                  <Toolbar
+                    variant="dense"
+                    disableGutters
                     sx={{
-                      width: { xs: 28, md: 32 },
-                      height: { xs: 28, md: 32 },
-                      borderRadius: 1.5,
-                      objectFit: 'contain',
-                      border: '1px solid',
-                      borderColor: 'divider',
-                      p: 0.25,
-                      bgcolor: '#ffffff'
-                    }}
-                    onError={(e) => { e.target.src = retailLogo; }}
-                  />
-                  <Typography
-                    variant="subtitle1"
-                    sx={{
-                      fontWeight: 800,
-                      fontSize: { xs: '0.88rem', sm: '1rem' },
-                      color: 'text.primary',
-                      whiteSpace: 'nowrap',
-                      letterSpacing: '-0.02em',
-                      maxWidth: { xs: 150, sm: 240, md: 'none' },
-                      overflow: { xs: 'hidden', md: 'visible' },
-                      textOverflow: { xs: 'ellipsis', md: 'clip' }
-                    }}
-                  >
-                    {isSuperAdmin ? 'Ariso Retail Enterprise' : (user?.restaurant_name || 'Ariso Retail Flagship')}
-                  </Typography>
-                  {isSuperAdmin && (
-                    <Chip
-                      label="SUPER ADMIN"
-                      color="secondary"
-                      size="small"
-                      icon={<SecurityOutlinedIcon fontSize="small" />}
-                      sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22, ml: 0.5, display: { xs: 'none', sm: 'inline-flex' } }}
-                    />
-                  )}
-                  {isAccountExpired && (
-                    <Chip
-                      label="EXPIRED"
-                      color="error"
-                      size="small"
-                      sx={{ fontWeight: 900, fontSize: '0.65rem', height: 22, ml: 0.5 }}
-                    />
-                  )}
-                  {preExpiryInfo && (
-                    <Chip
-                      label={preExpiryInfo.daysRemaining === 0 ? 'EXPIRES TODAY' : `EXPIRES IN ${preExpiryInfo.daysRemaining}D`}
-                      color="error"
-                      size="small"
-                      sx={{
-                        fontWeight: 900,
-                        fontSize: '0.65rem',
-                        height: 22,
-                        ml: 0.5,
-                        animation: preExpiryInfo.isUrgentFinalDay ? 'bannerPulse 1.5s infinite ease-in-out' : 'none'
-                      }}
-                    />
-                  )}
-                </Box>
-
-                {/* 2. Center: Desktop Navigation Bar (nowrap, compact, aligned icons) */}
-                {!isMobile && (
-                  <Box
-                    sx={{
+                      height: { xs: 52, md: 56 },
+                      minHeight: { xs: 52, md: 56 },
+                      maxHeight: { xs: 52, md: 56 },
+                      px: { xs: 1.5, sm: 2, lg: 3 },
                       display: 'flex',
                       alignItems: 'center',
-                      gap: { md: 0.75, lg: 1 },
-                      flex: 1,
-                      justifyContent: 'center',
-                      minWidth: 0,
-                      overflow: 'hidden'
+                      justifyContent: 'space-between',
+                      gap: { xs: 1, sm: 1.5, lg: 2 }
                     }}
                   >
-                    {visibleNavItems.map(item => {
-                      const isActive = currentView === item.id;
-                      return (
-                        <Button
-                          key={item.id}
-                          onClick={item.onClick}
-                          startIcon={item.icon}
+                    {/* 1. Left Side: Brand Logo & Full Business Name */}
+                    <Box
+                      sx={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 1.25,
+                        flexShrink: 0,
+                        cursor: 'pointer',
+                        userSelect: 'none'
+                      }}
+                      onClick={() => {
+                        if (hasPosPermission) setCurrentView('pos');
+                        else if (isSuperAdmin) setCurrentView('superadmin');
+                      }}
+                    >
+                      <Box
+                        component="img"
+                        src={isSuperAdmin ? retailLogo : (resolveImageUrl(user?.restaurant_logo_url) || retailLogo)}
+                        alt="Ariso Retail"
+                        sx={{
+                          width: { xs: 28, md: 32 },
+                          height: { xs: 28, md: 32 },
+                          borderRadius: 1.5,
+                          objectFit: 'contain',
+                          border: '1px solid',
+                          borderColor: 'divider',
+                          p: 0.25,
+                          bgcolor: '#ffffff'
+                        }}
+                        onError={(e) => { e.target.src = retailLogo; }}
+                      />
+                      <Typography
+                        variant="subtitle1"
+                        sx={{
+                          fontWeight: 800,
+                          fontSize: { xs: '0.88rem', sm: '1rem' },
+                          color: 'text.primary',
+                          whiteSpace: 'nowrap',
+                          letterSpacing: '-0.02em',
+                          maxWidth: { xs: 150, sm: 240, md: 'none' },
+                          overflow: { xs: 'hidden', md: 'visible' },
+                          textOverflow: { xs: 'ellipsis', md: 'clip' }
+                        }}
+                      >
+                        {isSuperAdmin ? 'Ariso Retail Enterprise' : (user?.restaurant_name || 'Ariso Retail Flagship')}
+                      </Typography>
+                      {isSuperAdmin && (
+                        <Chip
+                          label="SUPER ADMIN"
+                          color="secondary"
+                          size="small"
+                          icon={<SecurityOutlinedIcon fontSize="small" />}
+                          sx={{ fontWeight: 800, fontSize: '0.65rem', height: 22, ml: 0.5, display: { xs: 'none', sm: 'inline-flex' } }}
+                        />
+                      )}
+                      {isAccountExpired && (
+                        <Chip
+                          label="EXPIRED"
+                          color="error"
+                          size="small"
+                          sx={{ fontWeight: 900, fontSize: '0.65rem', height: 22, ml: 0.5 }}
+                        />
+                      )}
+                      {preExpiryInfo && (
+                        <Chip
+                          label={preExpiryInfo.daysRemaining === 0 ? 'EXPIRES TODAY' : `EXPIRES IN ${preExpiryInfo.daysRemaining}D`}
+                          color="error"
+                          size="small"
                           sx={{
-                            height: 34,
-                            minHeight: 34,
-                            px: { md: 1.2, lg: 1.6 },
-                            borderRadius: '8px',
-                            textTransform: 'none',
-                            whiteSpace: 'nowrap',
-                            fontSize: '0.84rem',
-                            fontWeight: isActive ? 700 : 500,
-                            color: isActive
-                              ? '#ea580c'
-                              : (themeMode === 'dark' ? '#94a3b8' : '#475569'),
-                            bgcolor: isActive
-                              ? (themeMode === 'dark' ? 'rgba(234, 88, 12, 0.16)' : 'rgba(234, 88, 12, 0.08)')
-                              : 'transparent',
-                            border: '1px solid',
-                            borderColor: isActive
-                              ? (themeMode === 'dark' ? 'rgba(234, 88, 12, 0.35)' : 'rgba(234, 88, 12, 0.22)')
-                              : 'transparent',
-                            boxShadow: 'none',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 0.75,
-                            flexShrink: 0,
-                            transition: 'all 0.15s ease-in-out',
-                            '&:hover': {
-                              bgcolor: isActive
-                                ? (themeMode === 'dark' ? 'rgba(234, 88, 12, 0.22)' : 'rgba(234, 88, 12, 0.14)')
-                                : (themeMode === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)'),
-                              color: isActive ? '#ea580c' : (themeMode === 'dark' ? '#f8fafc' : '#0f172a'),
-                              borderColor: isActive
-                                ? (themeMode === 'dark' ? 'rgba(234, 88, 12, 0.45)' : 'rgba(234, 88, 12, 0.32)')
-                                : 'transparent'
-                            },
-                            '& .MuiButton-startIcon': {
-                              mr: 0.25,
-                              ml: 0,
-                              color: isActive ? '#ea580c' : (themeMode === 'dark' ? '#94a3b8' : '#64748b'),
-                              display: 'flex',
-                              alignItems: 'center'
-                            }
+                            fontWeight: 900,
+                            fontSize: '0.65rem',
+                            height: 22,
+                            ml: 0.5,
+                            animation: preExpiryInfo.isUrgentFinalDay ? 'bannerPulse 1.5s infinite ease-in-out' : 'none'
                           }}
-                        >
-                          {item.label}
-                        </Button>
-                      );
-                    })}
+                        />
+                      )}
+                    </Box>
 
-                    {/* Responsive "More" Dropdown on mid-size screens */}
-                    {overflowNavItems.length > 0 && (
-                      <>
-                        <Button
-                          onClick={(e) => setAnchorElMore(e.currentTarget)}
-                          endIcon={<ChevronDown size={14} />}
-                          sx={{
-                            height: 34,
-                            minHeight: 34,
-                            px: 1.25,
-                            borderRadius: '8px',
-                            textTransform: 'none',
-                            whiteSpace: 'nowrap',
-                            fontSize: '0.84rem',
-                            fontWeight: 600,
-                            color: overflowNavItems.some(i => i.id === currentView) ? '#ea580c' : 'text.secondary',
-                            bgcolor: overflowNavItems.some(i => i.id === currentView) ? 'rgba(234, 88, 12, 0.08)' : 'transparent',
-                            border: '1px solid',
-                            borderColor: overflowNavItems.some(i => i.id === currentView) ? 'rgba(234, 88, 12, 0.22)' : 'transparent',
-                            flexShrink: 0,
-                            '&:hover': { bgcolor: 'action.hover' }
-                          }}
-                        >
-                          More
-                        </Button>
-                        <Menu
-                          anchorEl={anchorElMore}
-                          open={Boolean(anchorElMore)}
-                          onClose={() => setAnchorElMore(null)}
-                          anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-                          transformOrigin={{ vertical: 'top', horizontal: 'left' }}
-                          slotProps={{
-                            paper: {
-                              elevation: 4,
-                              sx: { minWidth: 180, borderRadius: 2, mt: 0.5, p: 0.5 }
-                            }
-                          }}
-                        >
-                          {overflowNavItems.map(item => (
-                            <MenuItem
+                    {/* 2. Center: Desktop Navigation Bar (nowrap, compact, aligned icons) */}
+                    {!isMobile && (
+                      <Box
+                        sx={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: { md: 0.75, lg: 1 },
+                          flex: 1,
+                          justifyContent: 'center',
+                          minWidth: 0,
+                          overflow: 'hidden'
+                        }}
+                      >
+                        {visibleNavItems.map(item => {
+                          const isActive = currentView === item.id;
+                          return (
+                            <Button
                               key={item.id}
-                              onClick={() => { item.onClick(); setAnchorElMore(null); }}
+                              onClick={item.onClick}
+                              startIcon={item.icon}
                               sx={{
-                                borderRadius: 1.5,
-                                py: 1,
-                                px: 1.5,
-                                fontWeight: currentView === item.id ? 700 : 500,
-                                fontSize: '0.85rem',
-                                color: currentView === item.id ? '#ea580c' : 'text.primary',
-                                bgcolor: currentView === item.id ? 'rgba(234, 88, 12, 0.08)' : 'transparent',
-                                display: 'flex',
+                                height: 34,
+                                minHeight: 34,
+                                px: { md: 1.2, lg: 1.6 },
+                                borderRadius: '8px',
+                                textTransform: 'none',
+                                whiteSpace: 'nowrap',
+                                fontSize: '0.84rem',
+                                fontWeight: isActive ? 700 : 500,
+                                color: isActive
+                                  ? '#ea580c'
+                                  : (themeMode === 'dark' ? '#94a3b8' : '#475569'),
+                                bgcolor: isActive
+                                  ? (themeMode === 'dark' ? 'rgba(234, 88, 12, 0.16)' : 'rgba(234, 88, 12, 0.08)')
+                                  : 'transparent',
+                                border: '1px solid',
+                                borderColor: isActive
+                                  ? (themeMode === 'dark' ? 'rgba(234, 88, 12, 0.35)' : 'rgba(234, 88, 12, 0.22)')
+                                  : 'transparent',
+                                boxShadow: 'none',
+                                display: 'inline-flex',
                                 alignItems: 'center',
-                                gap: 1.25,
+                                gap: 0.75,
+                                flexShrink: 0,
+                                transition: 'all 0.15s ease-in-out',
                                 '&:hover': {
-                                  bgcolor: currentView === item.id ? 'rgba(234, 88, 12, 0.14)' : 'action.hover'
+                                  bgcolor: isActive
+                                    ? (themeMode === 'dark' ? 'rgba(234, 88, 12, 0.22)' : 'rgba(234, 88, 12, 0.14)')
+                                    : (themeMode === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)'),
+                                  color: isActive ? '#ea580c' : (themeMode === 'dark' ? '#f8fafc' : '#0f172a'),
+                                  borderColor: isActive
+                                    ? (themeMode === 'dark' ? 'rgba(234, 88, 12, 0.45)' : 'rgba(234, 88, 12, 0.32)')
+                                    : 'transparent'
+                                },
+                                '& .MuiButton-startIcon': {
+                                  mr: 0.25,
+                                  ml: 0,
+                                  color: isActive ? '#ea580c' : (themeMode === 'dark' ? '#94a3b8' : '#64748b'),
+                                  display: 'flex',
+                                  alignItems: 'center'
                                 }
                               }}
                             >
-                              {item.icon} {item.label}
-                            </MenuItem>
-                          ))}
-                        </Menu>
-                      </>
+                              {item.label}
+                            </Button>
+                          );
+                        })}
+
+                        {/* Responsive "More" Dropdown on mid-size screens */}
+                        {overflowNavItems.length > 0 && (
+                          <>
+                            <Button
+                              onClick={(e) => setAnchorElMore(e.currentTarget)}
+                              endIcon={<ChevronDown size={14} />}
+                              sx={{
+                                height: 34,
+                                minHeight: 34,
+                                px: 1.25,
+                                borderRadius: '8px',
+                                textTransform: 'none',
+                                whiteSpace: 'nowrap',
+                                fontSize: '0.84rem',
+                                fontWeight: 600,
+                                color: overflowNavItems.some(i => i.id === currentView) ? '#ea580c' : 'text.secondary',
+                                bgcolor: overflowNavItems.some(i => i.id === currentView) ? 'rgba(234, 88, 12, 0.08)' : 'transparent',
+                                border: '1px solid',
+                                borderColor: overflowNavItems.some(i => i.id === currentView) ? 'rgba(234, 88, 12, 0.22)' : 'transparent',
+                                flexShrink: 0,
+                                '&:hover': { bgcolor: 'action.hover' }
+                              }}
+                            >
+                              More
+                            </Button>
+                            <Menu
+                              anchorEl={anchorElMore}
+                              open={Boolean(anchorElMore)}
+                              onClose={() => setAnchorElMore(null)}
+                              anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+                              transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+                              slotProps={{
+                                paper: {
+                                  elevation: 4,
+                                  sx: { minWidth: 180, borderRadius: 2, mt: 0.5, p: 0.5 }
+                                }
+                              }}
+                            >
+                              {overflowNavItems.map(item => (
+                                <MenuItem
+                                  key={item.id}
+                                  onClick={() => { item.onClick(); setAnchorElMore(null); }}
+                                  sx={{
+                                    borderRadius: 1.5,
+                                    py: 1,
+                                    px: 1.5,
+                                    fontWeight: currentView === item.id ? 700 : 500,
+                                    fontSize: '0.85rem',
+                                    color: currentView === item.id ? '#ea580c' : 'text.primary',
+                                    bgcolor: currentView === item.id ? 'rgba(234, 88, 12, 0.08)' : 'transparent',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 1.25,
+                                    '&:hover': {
+                                      bgcolor: currentView === item.id ? 'rgba(234, 88, 12, 0.14)' : 'action.hover'
+                                    }
+                                  }}
+                                >
+                                  {item.icon} {item.label}
+                                </MenuItem>
+                              ))}
+                            </Menu>
+                          </>
+                        )}
+                      </Box>
                     )}
-                  </Box>
-                )}
 
-                {/* 3. Right Side: Desktop (Status, User Menu, Theme, Logout) */}
-                <Box sx={{ display: { xs: 'none', md: 'flex' }, alignItems: 'center', gap: 1.5, flexShrink: 0 }}>
-                  {/* Pricing Mode Toggle: Retail vs Wholesale */}
-                  <Box
-                    sx={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      bgcolor: themeMode === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)',
-                      p: '3px',
-                      borderRadius: '10px',
-                      border: '1px solid',
-                      borderColor: themeMode === 'dark' ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)'
-                    }}
-                    title="Pricing Mode for POS Billing and Sales Orders"
-                  >
-                    <Button
-                      size="small"
-                      onClick={() => handleGlobalPricingModeChange('retail')}
-                      sx={{
-                        px: 1.2,
-                        py: 0.25,
-                        minWidth: 'auto',
-                        height: 26,
-                        borderRadius: '8px',
-                        fontSize: '0.72rem',
-                        fontWeight: pricingMode === 'retail' ? 800 : 600,
-                        textTransform: 'none',
-                        bgcolor: pricingMode === 'retail' ? (themeMode === 'dark' ? 'primary.main' : '#ea580c') : 'transparent',
-                        color: pricingMode === 'retail' ? '#fff' : 'text.secondary',
-                        boxShadow: pricingMode === 'retail' ? '0 1px 3px rgba(234, 88, 12, 0.35)' : 'none',
-                        '&:hover': {
-                          bgcolor: pricingMode === 'retail' ? (themeMode === 'dark' ? 'primary.dark' : '#c2410c') : 'action.hover'
-                        }
-                      }}
-                    >
-                      Retail
-                    </Button>
-                    <Button
-                      size="small"
-                      onClick={() => handleGlobalPricingModeChange('wholesale')}
-                      sx={{
-                        px: 1.2,
-                        py: 0.25,
-                        minWidth: 'auto',
-                        height: 26,
-                        borderRadius: '8px',
-                        fontSize: '0.72rem',
-                        fontWeight: pricingMode === 'wholesale' ? 800 : 600,
-                        textTransform: 'none',
-                        bgcolor: pricingMode === 'wholesale' ? '#9333ea' : 'transparent',
-                        color: pricingMode === 'wholesale' ? '#fff' : 'text.secondary',
-                        boxShadow: pricingMode === 'wholesale' ? '0 1px 3px rgba(147, 51, 234, 0.35)' : 'none',
-                        '&:hover': {
-                          bgcolor: pricingMode === 'wholesale' ? '#7e22ce' : 'action.hover'
-                        }
-                      }}
-                    >
-                      Wholesale
-                    </Button>
-                  </Box>
+                    {/* 3. Right Side: Desktop (Status, User Menu, Theme, Logout) */}
+                    <Box sx={{ display: { xs: 'none', md: 'flex' }, alignItems: 'center', gap: 1.5, flexShrink: 0 }}>
+                      {/* Pricing Mode Toggle: Retail vs Wholesale */}
+                      <Box
+                        sx={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          bgcolor: themeMode === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)',
+                          p: '3px',
+                          borderRadius: '10px',
+                          border: '1px solid',
+                          borderColor: themeMode === 'dark' ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)'
+                        }}
+                        title="Pricing Mode for POS Billing and Sales Orders"
+                      >
+                        <Button
+                          size="small"
+                          onClick={() => handleGlobalPricingModeChange('retail')}
+                          sx={{
+                            px: 1.2,
+                            py: 0.25,
+                            minWidth: 'auto',
+                            height: 26,
+                            borderRadius: '8px',
+                            fontSize: '0.72rem',
+                            fontWeight: pricingMode === 'retail' ? 800 : 600,
+                            textTransform: 'none',
+                            bgcolor: pricingMode === 'retail' ? (themeMode === 'dark' ? 'primary.main' : '#ea580c') : 'transparent',
+                            color: pricingMode === 'retail' ? '#fff' : 'text.secondary',
+                            boxShadow: pricingMode === 'retail' ? '0 1px 3px rgba(234, 88, 12, 0.35)' : 'none',
+                            '&:hover': {
+                              bgcolor: pricingMode === 'retail' ? (themeMode === 'dark' ? 'primary.dark' : '#c2410c') : 'action.hover'
+                            }
+                          }}
+                        >
+                          Retail
+                        </Button>
+                        <Button
+                          size="small"
+                          onClick={() => handleGlobalPricingModeChange('wholesale')}
+                          sx={{
+                            px: 1.2,
+                            py: 0.25,
+                            minWidth: 'auto',
+                            height: 26,
+                            borderRadius: '8px',
+                            fontSize: '0.72rem',
+                            fontWeight: pricingMode === 'wholesale' ? 800 : 600,
+                            textTransform: 'none',
+                            bgcolor: pricingMode === 'wholesale' ? '#9333ea' : 'transparent',
+                            color: pricingMode === 'wholesale' ? '#fff' : 'text.secondary',
+                            boxShadow: pricingMode === 'wholesale' ? '0 1px 3px rgba(147, 51, 234, 0.35)' : 'none',
+                            '&:hover': {
+                              bgcolor: pricingMode === 'wholesale' ? '#7e22ce' : 'action.hover'
+                            }
+                          }}
+                        >
+                          Wholesale
+                        </Button>
+                      </Box>
 
-                  {/* Network / Offline Sync Status */}
-                  <Box
-                    onClick={() => { if (netStatus.pendingCount > 0) SyncService.syncPendingOrders(token); }}
-                    sx={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 0.75,
-                      px: 1.2,
-                      py: 0.4,
-                      borderRadius: 4,
-                      bgcolor: netStatus.isOnline
-                        ? (netStatus.pendingCount > 0 ? 'warning.light' : (themeMode === 'dark' ? 'rgba(34, 197, 94, 0.15)' : '#ecfdf5'))
-                        : (themeMode === 'dark' ? 'rgba(239, 68, 68, 0.15)' : '#fef2f2'),
-                      border: '1px solid',
-                      borderColor: netStatus.isOnline
-                        ? (netStatus.pendingCount > 0 ? 'warning.main' : (themeMode === 'dark' ? 'rgba(34, 197, 94, 0.3)' : '#bbf7d0'))
-                        : (themeMode === 'dark' ? 'rgba(239, 68, 68, 0.3)' : '#fecaca'),
-                      cursor: netStatus.pendingCount > 0 ? 'pointer' : 'default',
-                      userSelect: 'none'
-                    }}
-                    title={netStatus.isOnline ? (netStatus.pendingCount > 0 ? 'Click to sync pending orders' : 'System Online') : 'System Offline (Local DB)'}
-                  >
+                      {/* Network / Offline Sync Status */}
+                      <Box
+                        onClick={() => { if (netStatus.pendingCount > 0) SyncService.syncPendingOrders(token); }}
+                        sx={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 0.75,
+                          px: 1.2,
+                          py: 0.4,
+                          borderRadius: 4,
+                          bgcolor: netStatus.isOnline
+                            ? (netStatus.pendingCount > 0 ? 'warning.light' : (themeMode === 'dark' ? 'rgba(34, 197, 94, 0.15)' : '#ecfdf5'))
+                            : (themeMode === 'dark' ? 'rgba(239, 68, 68, 0.15)' : '#fef2f2'),
+                          border: '1px solid',
+                          borderColor: netStatus.isOnline
+                            ? (netStatus.pendingCount > 0 ? 'warning.main' : (themeMode === 'dark' ? 'rgba(34, 197, 94, 0.3)' : '#bbf7d0'))
+                            : (themeMode === 'dark' ? 'rgba(239, 68, 68, 0.3)' : '#fecaca'),
+                          cursor: netStatus.pendingCount > 0 ? 'pointer' : 'default',
+                          userSelect: 'none'
+                        }}
+                        title={netStatus.isOnline ? (netStatus.pendingCount > 0 ? 'Click to sync pending orders' : 'System Online') : 'System Offline (Local DB)'}
+                      >
+                        <Box
+                          sx={{
+                            width: 7,
+                            height: 7,
+                            borderRadius: '50%',
+                            bgcolor: netStatus.isOnline ? (netStatus.pendingCount > 0 ? '#f59e0b' : '#16a34a') : '#dc2626'
+                          }}
+                        />
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            fontWeight: 700,
+                            fontSize: '0.74rem',
+                            color: netStatus.isOnline ? (netStatus.pendingCount > 0 ? '#b45309' : '#15803d') : '#b91c1c'
+                          }}
+                        >
+                          {netStatus.isSyncing ? 'Syncing...' : (netStatus.pendingCount > 0 ? `${netStatus.pendingCount} P` : (netStatus.isOnline ? 'Online' : 'Offline'))}
+                        </Typography>
+                      </Box>
+
+                      {/* User Profile trigger with dropdown */}
+                      <Box
+                        onClick={(e) => setAnchorElUserMenu(e.currentTarget)}
+                        sx={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 0.75,
+                          cursor: 'pointer',
+                          px: 1,
+                          py: 0.4,
+                          borderRadius: 1.5,
+                          border: '1px solid transparent',
+                          transition: 'all 0.15s ease',
+                          '&:hover': { bgcolor: 'action.hover', borderColor: 'divider' }
+                        }}
+                      >
+                        <Box sx={{ textAlign: 'right', display: 'flex', flexDirection: 'column' }}>
+                          <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.82rem', lineHeight: 1.2, color: 'text.primary', whiteSpace: 'nowrap' }}>
+                            {user?.name || (isSuperAdmin ? 'Super Administrator' : 'User')}
+                          </Typography>
+                          <Typography variant="caption" sx={{ fontWeight: 600, fontSize: '0.68rem', textTransform: 'uppercase', color: isSuperAdmin ? 'secondary.main' : 'text.secondary', whiteSpace: 'nowrap' }}>
+                            {isSuperAdmin ? 'Super Admin' : (user?.role === 'warehouse_manager' ? 'Warehouse Manager' : (user?.role || 'Staff'))}
+                          </Typography>
+                        </Box>
+                        <ChevronDown size={14} color="#64748b" />
+                      </Box>
+
+                      {/* User Settings Dropdown */}
+                      <Menu
+                        anchorEl={anchorElUserMenu}
+                        open={Boolean(anchorElUserMenu)}
+                        onClose={() => setAnchorElUserMenu(null)}
+                        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+                        transformOrigin={{ vertical: 'top', horizontal: 'right' }}
+                        slotProps={{
+                          paper: {
+                            elevation: 4,
+                            sx: { minWidth: 220, borderRadius: 2, mt: 0.5, p: 0.5 }
+                          }
+                        }}
+                      >
+                        <Box sx={{ px: 2, py: 1.25, bgcolor: 'action.hover', borderRadius: 1.5, mb: 0.5 }}>
+                          <Typography variant="body2" sx={{ fontWeight: 800 }}>
+                            {user?.name || (isSuperAdmin ? 'Super Administrator' : 'User')}
+                          </Typography>
+                          <Typography variant="caption" sx={{ color: isSuperAdmin ? 'secondary.main' : '#ea580c', fontWeight: 700, textTransform: 'uppercase' }}>
+                            {isSuperAdmin ? 'Super Admin Console' : (user?.role === 'warehouse_manager' ? 'Warehouse Manager' : (user?.role || 'Staff'))}
+                          </Typography>
+                          {!isSuperAdmin && user?.assigned_warehouse_name && (
+                            <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', fontSize: '0.72rem', mt: 0.25 }}>
+                              🏬 {user.assigned_warehouse_name}
+                            </Typography>
+                          )}
+                        </Box>
+                        <MenuItem onClick={() => { setAnchorElUserMenu(null); setLanguageModalVisible(true); }} sx={{ borderRadius: 1.5, py: 0.9, gap: 1.25, fontSize: '0.85rem' }}>
+                          <LanguageOutlinedIcon fontSize="small" /> Language
+                        </MenuItem>
+                        <MenuItem onClick={() => { setAnchorElUserMenu(null); setKeyboardHelpVisible(true); }} sx={{ borderRadius: 1.5, py: 0.9, gap: 1.25, fontSize: '0.85rem' }}>
+                          <KeyboardOutlinedIcon fontSize="small" /> Keyboard Shortcuts
+                        </MenuItem>
+                        <MenuItem onClick={() => { toggleTheme(); setAnchorElUserMenu(null); }} sx={{ borderRadius: 1.5, py: 0.9, gap: 1.25, fontSize: '0.85rem' }}>
+                          {themeMode === 'light' ? <Brightness4Icon fontSize="small" /> : <Brightness7Icon fontSize="small" />}
+                          {themeMode === 'light' ? 'Dark Mode' : 'Light Mode'}
+                        </MenuItem>
+                        <MenuItem onClick={() => { setAnchorElUserMenu(null); triggerManualUpdateCheck(); }} sx={{ borderRadius: 1.5, py: 0.9, gap: 1.25, fontSize: '0.85rem' }}>
+                          <Rocket size={18} color="#ea580c" /> Check for Updates
+                        </MenuItem>
+                        <Divider sx={{ my: 0.5 }} />
+                        <MenuItem onClick={() => { setAnchorElUserMenu(null); handleLogout(); }} sx={{ borderRadius: 1.5, py: 0.9, gap: 1.25, fontSize: '0.85rem', color: 'error.main', fontWeight: 600 }}>
+                          <LogOutIcon fontSize="small" /> Logout
+                        </MenuItem>
+                      </Menu>
+
+                      {/* Dark Mode Toggle Quick Icon */}
+                      <Tooltip title={themeMode === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'} arrow>
+                        <IconButton
+                          onClick={toggleTheme}
+                          size="small"
+                          sx={{
+                            width: 34,
+                            height: 34,
+                            borderRadius: '8px',
+                            border: '1px solid',
+                            borderColor: 'divider',
+                            color: 'text.secondary',
+                            '&:hover': { bgcolor: 'action.hover', color: 'text.primary' }
+                          }}
+                        >
+                          {themeMode === 'light' ? <Brightness4Icon fontSize="small" /> : <Brightness7Icon fontSize="small" />}
+                        </IconButton>
+                      </Tooltip>
+
+                      {/* Direct Logout Icon Button */}
+                      <Tooltip title="Logout / End Session" arrow>
+                        <IconButton
+                          onClick={handleLogout}
+                          size="small"
+                          sx={{
+                            width: 34,
+                            height: 34,
+                            borderRadius: '8px',
+                            color: '#ef4444',
+                            border: '1px solid',
+                            borderColor: 'divider',
+                            '&:hover': { bgcolor: '#fef2f2', borderColor: '#fca5a5' }
+                          }}
+                        >
+                          <LogOutIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    </Box>
+
+                    {/* 4. Right Side: Mobile (Only Essentials: Online Badge + 44px Hamburger Button) */}
+                    <Box sx={{ display: { xs: 'flex', md: 'none' }, alignItems: 'center', gap: 1 }}>
+                      {/* Compact Status Dot */}
+                      <Box
+                        sx={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 0.5,
+                          px: 0.9,
+                          py: 0.35,
+                          borderRadius: 4,
+                          bgcolor: netStatus.isOnline
+                            ? (netStatus.pendingCount > 0 ? 'warning.light' : (themeMode === 'dark' ? 'rgba(34, 197, 94, 0.15)' : '#ecfdf5'))
+                            : (themeMode === 'dark' ? 'rgba(239, 68, 68, 0.15)' : '#fef2f2'),
+                          border: '1px solid',
+                          borderColor: netStatus.isOnline
+                            ? (netStatus.pendingCount > 0 ? 'warning.main' : (themeMode === 'dark' ? 'rgba(34, 197, 94, 0.3)' : '#bbf7d0'))
+                            : (themeMode === 'dark' ? 'rgba(239, 68, 68, 0.3)' : '#fecaca')
+                        }}
+                      >
+                        <Box
+                          sx={{
+                            width: 6,
+                            height: 6,
+                            borderRadius: '50%',
+                            bgcolor: netStatus.isOnline ? (netStatus.pendingCount > 0 ? '#f59e0b' : '#16a34a') : '#dc2626'
+                          }}
+                        />
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            fontWeight: 700,
+                            fontSize: '0.68rem',
+                            color: netStatus.isOnline ? (netStatus.pendingCount > 0 ? '#b45309' : '#15803d') : '#b91c1c'
+                          }}
+                        >
+                          {netStatus.isOnline ? 'Online' : 'Offline'}
+                        </Typography>
+                      </Box>
+
+                      {/* 44px Hamburger Touch Target Button */}
+                      <IconButton
+                        onClick={() => setMobileDrawerOpen(true)}
+                        sx={{
+                          width: 44,
+                          height: 44,
+                          borderRadius: '10px',
+                          border: '1px solid',
+                          borderColor: 'divider',
+                          bgcolor: 'background.paper',
+                          color: 'text.primary',
+                          '&:hover': { bgcolor: 'action.hover' }
+                        }}
+                      >
+                        <MenuIcon fontSize="small" />
+                      </IconButton>
+                    </Box>
+                  </Toolbar>
+                  {/* Pre-Expiry Countdown Banner or Expired Account Header Banner */}
+                  {(isAccountExpired || preExpiryInfo) && (
                     <Box
                       sx={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: '50%',
-                        bgcolor: netStatus.isOnline ? (netStatus.pendingCount > 0 ? '#f59e0b' : '#16a34a') : '#dc2626'
-                      }}
-                    />
-                    <Typography
-                      variant="caption"
-                      sx={{
+                        bgcolor: '#dc2626',
+                        color: '#ffffff',
+                        px: 2,
+                        py: 0.85,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 1.25,
                         fontWeight: 700,
-                        fontSize: '0.74rem',
-                        color: netStatus.isOnline ? (netStatus.pendingCount > 0 ? '#b45309' : '#15803d') : '#b91c1c'
+                        fontSize: { xs: '0.8rem', sm: '0.88rem' },
+                        letterSpacing: '0.01em',
+                        boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2)',
+                        textAlign: 'center',
+                        animation: (!isAccountExpired && preExpiryInfo?.isUrgentFinalDay) ? 'bannerPulse 1.5s infinite ease-in-out' : 'none',
+                        '@keyframes bannerPulse': {
+                          '0%': {
+                            backgroundColor: '#dc2626',
+                            opacity: 1,
+                            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2)'
+                          },
+                          '50%': {
+                            backgroundColor: '#991b1b',
+                            opacity: 0.88,
+                            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2), 0 0 14px rgba(220, 38, 38, 0.8)'
+                          },
+                          '100%': {
+                            backgroundColor: '#dc2626',
+                            opacity: 1,
+                            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2)'
+                          }
+                        }
                       }}
                     >
-                      {netStatus.isSyncing ? 'Syncing...' : (netStatus.pendingCount > 0 ? `${netStatus.pendingCount} P` : (netStatus.isOnline ? 'Online' : 'Offline'))}
-                    </Typography>
-                  </Box>
-
-                  {/* User Profile trigger with dropdown */}
-                  <Box
-                    onClick={(e) => setAnchorElUserMenu(e.currentTarget)}
-                    sx={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 0.75,
-                      cursor: 'pointer',
-                      px: 1,
-                      py: 0.4,
-                      borderRadius: 1.5,
-                      border: '1px solid transparent',
-                      transition: 'all 0.15s ease',
-                      '&:hover': { bgcolor: 'action.hover', borderColor: 'divider' }
-                    }}
-                  >
-                    <Box sx={{ textAlign: 'right', display: 'flex', flexDirection: 'column' }}>
-                      <Typography variant="body2" sx={{ fontWeight: 700, fontSize: '0.82rem', lineHeight: 1.2, color: 'text.primary', whiteSpace: 'nowrap' }}>
-                        {user?.name || (isSuperAdmin ? 'Super Administrator' : 'User')}
-                      </Typography>
-                      <Typography variant="caption" sx={{ fontWeight: 600, fontSize: '0.68rem', textTransform: 'uppercase', color: isSuperAdmin ? 'secondary.main' : 'text.secondary', whiteSpace: 'nowrap' }}>
-                        {isSuperAdmin ? 'Super Admin' : (user?.role === 'warehouse_manager' ? 'Warehouse Manager' : (user?.role || 'Staff'))}
-                      </Typography>
-                    </Box>
-                    <ChevronDown size={14} color="#64748b" />
-                  </Box>
-
-                  {/* User Settings Dropdown */}
-                  <Menu
-                    anchorEl={anchorElUserMenu}
-                    open={Boolean(anchorElUserMenu)}
-                    onClose={() => setAnchorElUserMenu(null)}
-                    anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-                    transformOrigin={{ vertical: 'top', horizontal: 'right' }}
-                    slotProps={{
-                      paper: {
-                        elevation: 4,
-                        sx: { minWidth: 220, borderRadius: 2, mt: 0.5, p: 0.5 }
-                      }
-                    }}
-                  >
-                    <Box sx={{ px: 2, py: 1.25, bgcolor: 'action.hover', borderRadius: 1.5, mb: 0.5 }}>
-                      <Typography variant="body2" sx={{ fontWeight: 800 }}>
-                        {user?.name || (isSuperAdmin ? 'Super Administrator' : 'User')}
-                      </Typography>
-                      <Typography variant="caption" sx={{ color: isSuperAdmin ? 'secondary.main' : '#ea580c', fontWeight: 700, textTransform: 'uppercase' }}>
-                        {isSuperAdmin ? 'Super Admin Console' : (user?.role === 'warehouse_manager' ? 'Warehouse Manager' : (user?.role || 'Staff'))}
-                      </Typography>
-                      {!isSuperAdmin && user?.assigned_warehouse_name && (
-                        <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', fontSize: '0.72rem', mt: 0.25 }}>
-                          🏬 {user.assigned_warehouse_name}
-                        </Typography>
+                      {isAccountExpired ? (
+                        <>
+                          <ShieldAlert size={18} style={{ flexShrink: 0 }} />
+                          <span>{expiredBannerText}</span>
+                        </>
+                      ) : (
+                        <>
+                          <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+                          <span>{preExpiryInfo?.message}</span>
+                        </>
                       )}
                     </Box>
-                    <MenuItem onClick={() => { setAnchorElUserMenu(null); setLanguageModalVisible(true); }} sx={{ borderRadius: 1.5, py: 0.9, gap: 1.25, fontSize: '0.85rem' }}>
-                      <LanguageOutlinedIcon fontSize="small" /> Language
-                    </MenuItem>
-                    <MenuItem onClick={() => { setAnchorElUserMenu(null); setKeyboardHelpVisible(true); }} sx={{ borderRadius: 1.5, py: 0.9, gap: 1.25, fontSize: '0.85rem' }}>
-                      <KeyboardOutlinedIcon fontSize="small" /> Keyboard Shortcuts
-                    </MenuItem>
-                    <MenuItem onClick={() => { toggleTheme(); setAnchorElUserMenu(null); }} sx={{ borderRadius: 1.5, py: 0.9, gap: 1.25, fontSize: '0.85rem' }}>
-                      {themeMode === 'light' ? <Brightness4Icon fontSize="small" /> : <Brightness7Icon fontSize="small" />}
-                      {themeMode === 'light' ? 'Dark Mode' : 'Light Mode'}
-                    </MenuItem>
-                    <MenuItem onClick={() => { setAnchorElUserMenu(null); triggerManualUpdateCheck(); }} sx={{ borderRadius: 1.5, py: 0.9, gap: 1.25, fontSize: '0.85rem' }}>
-                      <Rocket size={18} color="#ea580c" /> Check for Updates
-                    </MenuItem>
-                    <Divider sx={{ my: 0.5 }} />
-                    <MenuItem onClick={() => { setAnchorElUserMenu(null); handleLogout(); }} sx={{ borderRadius: 1.5, py: 0.9, gap: 1.25, fontSize: '0.85rem', color: 'error.main', fontWeight: 600 }}>
-                      <LogOutIcon fontSize="small" /> Logout
-                    </MenuItem>
-                  </Menu>
+                  )}
+                </AppBar>
+              )}
 
-                  {/* Dark Mode Toggle Quick Icon */}
-                  <Tooltip title={themeMode === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode'} arrow>
-                    <IconButton
-                      onClick={toggleTheme}
-                      size="small"
-                      sx={{
-                        width: 34,
-                        height: 34,
-                        borderRadius: '8px',
-                        border: '1px solid',
-                        borderColor: 'divider',
-                        color: 'text.secondary',
-                        '&:hover': { bgcolor: 'action.hover', color: 'text.primary' }
-                      }}
-                    >
-                      {themeMode === 'light' ? <Brightness4Icon fontSize="small" /> : <Brightness7Icon fontSize="small" />}
-                    </IconButton>
-                  </Tooltip>
-
-                  {/* Direct Logout Icon Button */}
-                  <Tooltip title="Logout / End Session" arrow>
-                    <IconButton
-                      onClick={handleLogout}
-                      size="small"
-                      sx={{
-                        width: 34,
-                        height: 34,
-                        borderRadius: '8px',
-                        color: '#ef4444',
-                        border: '1px solid',
-                        borderColor: 'divider',
-                        '&:hover': { bgcolor: '#fef2f2', borderColor: '#fca5a5' }
-                      }}
-                    >
-                      <LogOutIcon fontSize="small" />
-                    </IconButton>
-                  </Tooltip>
-                </Box>
-
-                {/* 4. Right Side: Mobile (Only Essentials: Online Badge + 44px Hamburger Button) */}
-                <Box sx={{ display: { xs: 'flex', md: 'none' }, alignItems: 'center', gap: 1 }}>
-                  {/* Compact Status Dot */}
-                  <Box
-                    sx={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 0.5,
-                      px: 0.9,
-                      py: 0.35,
-                      borderRadius: 4,
-                      bgcolor: netStatus.isOnline
-                        ? (netStatus.pendingCount > 0 ? 'warning.light' : (themeMode === 'dark' ? 'rgba(34, 197, 94, 0.15)' : '#ecfdf5'))
-                        : (themeMode === 'dark' ? 'rgba(239, 68, 68, 0.15)' : '#fef2f2'),
-                      border: '1px solid',
-                      borderColor: netStatus.isOnline
-                        ? (netStatus.pendingCount > 0 ? 'warning.main' : (themeMode === 'dark' ? 'rgba(34, 197, 94, 0.3)' : '#bbf7d0'))
-                        : (themeMode === 'dark' ? 'rgba(239, 68, 68, 0.3)' : '#fecaca')
-                    }}
-                  >
-                    <Box
-                      sx={{
-                        width: 6,
-                        height: 6,
-                        borderRadius: '50%',
-                        bgcolor: netStatus.isOnline ? (netStatus.pendingCount > 0 ? '#f59e0b' : '#16a34a') : '#dc2626'
-                      }}
-                    />
-                    <Typography
-                      variant="caption"
-                      sx={{
-                        fontWeight: 700,
-                        fontSize: '0.68rem',
-                        color: netStatus.isOnline ? (netStatus.pendingCount > 0 ? '#b45309' : '#15803d') : '#b91c1c'
-                      }}
-                    >
-                      {netStatus.isOnline ? 'Online' : 'Offline'}
-                    </Typography>
-                  </Box>
-
-                  {/* 44px Hamburger Touch Target Button */}
-                  <IconButton
-                    onClick={() => setMobileDrawerOpen(true)}
-                    sx={{
-                      width: 44,
-                      height: 44,
-                      borderRadius: '10px',
-                      border: '1px solid',
-                      borderColor: 'divider',
-                      bgcolor: 'background.paper',
-                      color: 'text.primary',
-                      '&:hover': { bgcolor: 'action.hover' }
-                    }}
-                  >
-                    <MenuIcon fontSize="small" />
-                  </IconButton>
-                </Box>
-              </Toolbar>
-              {/* Pre-Expiry Countdown Banner or Expired Account Header Banner */}
-              {(isAccountExpired || preExpiryInfo) && (
+              {/* POS Focus Mode Banner (Pre-expiry countdown or Expired) */}
+              {posFocusMode && (isAccountExpired || preExpiryInfo) && (
                 <Box
                   sx={{
                     bgcolor: '#dc2626',
@@ -1660,25 +1762,22 @@ export default function App() {
                     gap: 1.25,
                     fontWeight: 700,
                     fontSize: { xs: '0.8rem', sm: '0.88rem' },
-                    letterSpacing: '0.01em',
-                    boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2)',
                     textAlign: 'center',
+                    zIndex: 9999,
+                    position: 'relative',
                     animation: (!isAccountExpired && preExpiryInfo?.isUrgentFinalDay) ? 'bannerPulse 1.5s infinite ease-in-out' : 'none',
                     '@keyframes bannerPulse': {
                       '0%': {
                         backgroundColor: '#dc2626',
-                        opacity: 1,
-                        boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2)'
+                        opacity: 1
                       },
                       '50%': {
                         backgroundColor: '#991b1b',
-                        opacity: 0.88,
-                        boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2), 0 0 14px rgba(220, 38, 38, 0.8)'
+                        opacity: 0.88
                       },
                       '100%': {
                         backgroundColor: '#dc2626',
-                        opacity: 1,
-                        boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2)'
+                        opacity: 1
                       }
                     }
                   }}
@@ -1696,430 +1795,380 @@ export default function App() {
                   )}
                 </Box>
               )}
-            </AppBar>
-          )}
 
-          {/* POS Focus Mode Banner (Pre-expiry countdown or Expired) */}
-          {posFocusMode && (isAccountExpired || preExpiryInfo) && (
-            <Box
-              sx={{
-                bgcolor: '#dc2626',
-                color: '#ffffff',
-                px: 2,
-                py: 0.85,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 1.25,
-                fontWeight: 700,
-                fontSize: { xs: '0.8rem', sm: '0.88rem' },
-                textAlign: 'center',
-                zIndex: 9999,
-                position: 'relative',
-                animation: (!isAccountExpired && preExpiryInfo?.isUrgentFinalDay) ? 'bannerPulse 1.5s infinite ease-in-out' : 'none',
-                '@keyframes bannerPulse': {
-                  '0%': {
-                    backgroundColor: '#dc2626',
-                    opacity: 1
-                  },
-                  '50%': {
-                    backgroundColor: '#991b1b',
-                    opacity: 0.88
-                  },
-                  '100%': {
-                    backgroundColor: '#dc2626',
-                    opacity: 1
+              {/* Mobile Navigation Drawer (Full touch targets, no text clipping) */}
+              <Drawer
+                anchor="right"
+                open={mobileDrawerOpen}
+                onClose={() => setMobileDrawerOpen(false)}
+                slotProps={{
+                  paper: {
+                    sx: { width: 290, maxWidth: '85vw', display: 'flex', flexDirection: 'column' }
                   }
-                }
-              }}
-            >
-              {isAccountExpired ? (
-                <>
-                  <ShieldAlert size={18} style={{ flexShrink: 0 }} />
-                  <span>{expiredBannerText}</span>
-                </>
-              ) : (
-                <>
-                  <AlertTriangle size={18} style={{ flexShrink: 0 }} />
-                  <span>{preExpiryInfo?.message}</span>
-                </>
-              )}
-            </Box>
-          )}
-
-          {/* Mobile Navigation Drawer (Full touch targets, no text clipping) */}
-          <Drawer
-            anchor="right"
-            open={mobileDrawerOpen}
-            onClose={() => setMobileDrawerOpen(false)}
-            slotProps={{
-              paper: {
-                sx: { width: 290, maxWidth: '85vw', display: 'flex', flexDirection: 'column' }
-              }
-            }}
-          >
-            {/* Drawer Header */}
-            <Box sx={{ p: 2, display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid', borderColor: 'divider' }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                <Box
-                  component="img"
-                  src={isSuperAdmin ? retailLogo : (resolveImageUrl(user?.restaurant_logo_url) || retailLogo)}
-                  alt="Ariso"
-                  sx={{ width: 26, height: 26, borderRadius: 1 }}
-                />
-                <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
-                  {isSuperAdmin ? 'Ariso Retail' : (user?.restaurant_name || 'Ariso Retail Flagship')}
-                </Typography>
-              </Box>
-              <IconButton size="small" onClick={() => setMobileDrawerOpen(false)} sx={{ width: 36, height: 36 }}>
-                <X size={18} />
-              </IconButton>
-            </Box>
-
-            {/* Mobile User Profile Card */}
-            <Box sx={{ p: 2, bgcolor: 'action.hover', borderBottom: '1px solid', borderColor: 'divider' }}>
-              <Typography variant="body2" sx={{ fontWeight: 800 }}>
-                {user?.name || (isSuperAdmin ? 'Super Administrator' : 'User')}
-              </Typography>
-              <Typography variant="caption" sx={{ color: isSuperAdmin ? 'secondary.main' : '#ea580c', fontWeight: 700, textTransform: 'uppercase' }}>
-                {isSuperAdmin ? 'Super Admin Console' : (user?.role === 'warehouse_manager' ? 'Warehouse Manager' : (user?.role || 'Staff'))}
-              </Typography>
-              {!isSuperAdmin && user?.assigned_warehouse_name && (
-                <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', fontSize: '0.72rem', mt: 0.25 }}>
-                  🏬 {user.assigned_warehouse_name}
-                </Typography>
-              )}
-              {isAccountExpired && (
-                <Chip
-                  label="SUBSCRIPTION EXPIRED"
-                  color="error"
-                  size="small"
-                  sx={{ fontWeight: 800, fontSize: '0.65rem', height: 20, mt: 0.75 }}
-                />
-              )}
-              {preExpiryInfo && (
-                <Chip
-                  label={preExpiryInfo.daysRemaining === 0 ? 'EXPIRES TODAY' : `EXPIRES IN ${preExpiryInfo.daysRemaining} DAY${preExpiryInfo.daysRemaining === 1 ? '' : 'S'}`}
-                  color="error"
-                  size="small"
-                  sx={{
-                    fontWeight: 800,
-                    fontSize: '0.65rem',
-                    height: 20,
-                    mt: 0.75,
-                    animation: preExpiryInfo.isUrgentFinalDay ? 'bannerPulse 1.5s infinite ease-in-out' : 'none'
-                  }}
-                />
-              )}
-            </Box>
-
-            {/* Mobile Pricing Mode Switcher */}
-            <Box sx={{ px: 2, py: 1.5, borderBottom: '1px solid', borderColor: 'divider', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>
-                Pricing Mode:
-              </Typography>
-              <Box
-                sx={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  bgcolor: themeMode === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)',
-                  p: '2px',
-                  borderRadius: '8px',
-                  border: '1px solid',
-                  borderColor: themeMode === 'dark' ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)'
                 }}
               >
-                <Button
-                  size="small"
-                  onClick={() => handleGlobalPricingModeChange('retail')}
-                  sx={{
-                    px: 1.2,
-                    py: 0.25,
-                    minWidth: 'auto',
-                    height: 26,
-                    borderRadius: '6px',
-                    fontSize: '0.72rem',
-                    fontWeight: pricingMode === 'retail' ? 800 : 600,
-                    textTransform: 'none',
-                    bgcolor: pricingMode === 'retail' ? '#ea580c' : 'transparent',
-                    color: pricingMode === 'retail' ? '#fff' : 'text.secondary'
-                  }}
-                >
-                  Retail
-                </Button>
-                <Button
-                  size="small"
-                  onClick={() => handleGlobalPricingModeChange('wholesale')}
-                  sx={{
-                    px: 1.2,
-                    py: 0.25,
-                    minWidth: 'auto',
-                    height: 26,
-                    borderRadius: '6px',
-                    fontSize: '0.72rem',
-                    fontWeight: pricingMode === 'wholesale' ? 800 : 600,
-                    textTransform: 'none',
-                    bgcolor: pricingMode === 'wholesale' ? '#9333ea' : 'transparent',
-                    color: pricingMode === 'wholesale' ? '#fff' : 'text.secondary'
-                  }}
-                >
-                  Wholesale
-                </Button>
-              </Box>
-            </Box>
+                {/* Drawer Header */}
+                <Box sx={{ p: 2, display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid', borderColor: 'divider' }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Box
+                      component="img"
+                      src={isSuperAdmin ? retailLogo : (resolveImageUrl(user?.restaurant_logo_url) || retailLogo)}
+                      alt="Ariso"
+                      sx={{ width: 26, height: 26, borderRadius: 1 }}
+                    />
+                    <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
+                      {isSuperAdmin ? 'Ariso Retail' : (user?.restaurant_name || 'Ariso Retail Flagship')}
+                    </Typography>
+                  </Box>
+                  <IconButton size="small" onClick={() => setMobileDrawerOpen(false)} sx={{ width: 36, height: 36 }}>
+                    <X size={18} />
+                  </IconButton>
+                </Box>
 
-            {/* Mobile Navigation List */}
-            <List sx={{ px: 1, py: 1.5, flex: 1, overflowY: 'auto' }}>
-              {navItems.map(item => {
-                const isActive = currentView === item.id;
-                return (
-                  <ListItem key={item.id} disablePadding sx={{ mb: 0.5 }}>
-                    <ListItemButton
-                      onClick={() => {
-                        item.onClick();
-                        setMobileDrawerOpen(false);
-                      }}
+                {/* Mobile User Profile Card */}
+                <Box sx={{ p: 2, bgcolor: 'action.hover', borderBottom: '1px solid', borderColor: 'divider' }}>
+                  <Typography variant="body2" sx={{ fontWeight: 800 }}>
+                    {user?.name || (isSuperAdmin ? 'Super Administrator' : 'User')}
+                  </Typography>
+                  <Typography variant="caption" sx={{ color: isSuperAdmin ? 'secondary.main' : '#ea580c', fontWeight: 700, textTransform: 'uppercase' }}>
+                    {isSuperAdmin ? 'Super Admin Console' : (user?.role === 'warehouse_manager' ? 'Warehouse Manager' : (user?.role || 'Staff'))}
+                  </Typography>
+                  {!isSuperAdmin && user?.assigned_warehouse_name && (
+                    <Typography variant="caption" sx={{ display: 'block', color: 'text.secondary', fontSize: '0.72rem', mt: 0.25 }}>
+                      🏬 {user.assigned_warehouse_name}
+                    </Typography>
+                  )}
+                  {isAccountExpired && (
+                    <Chip
+                      label="SUBSCRIPTION EXPIRED"
+                      color="error"
+                      size="small"
+                      sx={{ fontWeight: 800, fontSize: '0.65rem', height: 20, mt: 0.75 }}
+                    />
+                  )}
+                  {preExpiryInfo && (
+                    <Chip
+                      label={preExpiryInfo.daysRemaining === 0 ? 'EXPIRES TODAY' : `EXPIRES IN ${preExpiryInfo.daysRemaining} DAY${preExpiryInfo.daysRemaining === 1 ? '' : 'S'}`}
+                      color="error"
+                      size="small"
                       sx={{
-                        minHeight: 44,
-                        borderRadius: 2,
-                        fontWeight: isActive ? 700 : 500,
-                        color: isActive ? '#c2410c' : 'text.primary',
-                        bgcolor: isActive ? 'rgba(234, 88, 12, 0.09)' : 'transparent',
-                        border: '1px solid',
-                        borderColor: isActive ? 'rgba(234, 88, 12, 0.22)' : 'transparent',
-                        '&:hover': {
-                          bgcolor: isActive ? 'rgba(234, 88, 12, 0.14)' : 'action.hover'
-                        }
+                        fontWeight: 800,
+                        fontSize: '0.65rem',
+                        height: 20,
+                        mt: 0.75,
+                        animation: preExpiryInfo.isUrgentFinalDay ? 'bannerPulse 1.5s infinite ease-in-out' : 'none'
+                      }}
+                    />
+                  )}
+                </Box>
+
+                {/* Mobile Pricing Mode Switcher */}
+                <Box sx={{ px: 2, py: 1.5, borderBottom: '1px solid', borderColor: 'divider', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Typography variant="caption" sx={{ fontWeight: 700, color: 'text.secondary' }}>
+                    Pricing Mode:
+                  </Typography>
+                  <Box
+                    sx={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      bgcolor: themeMode === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.04)',
+                      p: '2px',
+                      borderRadius: '8px',
+                      border: '1px solid',
+                      borderColor: themeMode === 'dark' ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.08)'
+                    }}
+                  >
+                    <Button
+                      size="small"
+                      onClick={() => handleGlobalPricingModeChange('retail')}
+                      sx={{
+                        px: 1.2,
+                        py: 0.25,
+                        minWidth: 'auto',
+                        height: 26,
+                        borderRadius: '6px',
+                        fontSize: '0.72rem',
+                        fontWeight: pricingMode === 'retail' ? 800 : 600,
+                        textTransform: 'none',
+                        bgcolor: pricingMode === 'retail' ? '#ea580c' : 'transparent',
+                        color: pricingMode === 'retail' ? '#fff' : 'text.secondary'
                       }}
                     >
-                      <ListItemIcon sx={{ minWidth: 36, color: isActive ? '#ea580c' : 'text.secondary' }}>
-                        {item.icon}
-                      </ListItemIcon>
-                      <ListItemText
-                        primary={item.label}
-                        primaryTypographyProps={{
-                          fontSize: '0.9rem',
-                          fontWeight: isActive ? 700 : 500
-                        }}
-                      />
-                    </ListItemButton>
-                  </ListItem>
-                );
-              })}
-            </List>
+                      Retail
+                    </Button>
+                    <Button
+                      size="small"
+                      onClick={() => handleGlobalPricingModeChange('wholesale')}
+                      sx={{
+                        px: 1.2,
+                        py: 0.25,
+                        minWidth: 'auto',
+                        height: 26,
+                        borderRadius: '6px',
+                        fontSize: '0.72rem',
+                        fontWeight: pricingMode === 'wholesale' ? 800 : 600,
+                        textTransform: 'none',
+                        bgcolor: pricingMode === 'wholesale' ? '#9333ea' : 'transparent',
+                        color: pricingMode === 'wholesale' ? '#fff' : 'text.secondary'
+                      }}
+                    >
+                      Wholesale
+                    </Button>
+                  </Box>
+                </Box>
 
-            {/* Mobile Drawer Footer Utilities & Logout */}
-            <Box sx={{ p: 2, borderTop: '1px solid', borderColor: 'divider', display: 'flex', flexDirection: 'column', gap: 0.5 }}>
-              <Button
-                fullWidth
-                variant="text"
-                startIcon={<LanguageOutlinedIcon fontSize="small" />}
-                onClick={() => { setMobileDrawerOpen(false); setLanguageModalVisible(true); }}
-                sx={{ minHeight: 44, justifyContent: 'flex-start', color: 'text.primary', textTransform: 'none' }}
-              >
-                Language
-              </Button>
-              <Button
-                fullWidth
-                variant="text"
-                startIcon={<KeyboardOutlinedIcon fontSize="small" />}
-                onClick={() => { setMobileDrawerOpen(false); setKeyboardHelpVisible(true); }}
-                sx={{ minHeight: 44, justifyContent: 'flex-start', color: 'text.primary', textTransform: 'none' }}
-              >
-                Keyboard Shortcuts
-              </Button>
-              <Button
-                fullWidth
-                variant="text"
-                startIcon={themeMode === 'light' ? <Brightness4Icon fontSize="small" /> : <Brightness7Icon fontSize="small" />}
-                onClick={() => { toggleTheme(); setMobileDrawerOpen(false); }}
-                sx={{ minHeight: 44, justifyContent: 'flex-start', color: 'text.primary', textTransform: 'none' }}
-              >
-                {themeMode === 'light' ? 'Dark Mode' : 'Light Mode'}
-              </Button>
-              <Divider sx={{ my: 0.5 }} />
-              <Button
-                fullWidth
-                variant="outlined"
-                color="error"
-                startIcon={<LogOutIcon fontSize="small" />}
-                onClick={() => { setMobileDrawerOpen(false); handleLogout(); }}
-                sx={{ minHeight: 44, justifyContent: 'flex-start', textTransform: 'none', fontWeight: 700 }}
-              >
-                Logout
-              </Button>
-            </Box>
-          </Drawer>
+                {/* Mobile Navigation List */}
+                <List sx={{ px: 1, py: 1.5, flex: 1, overflowY: 'auto' }}>
+                  {navItems.map(item => {
+                    const isActive = currentView === item.id;
+                    return (
+                      <ListItem key={item.id} disablePadding sx={{ mb: 0.5 }}>
+                        <ListItemButton
+                          onClick={() => {
+                            item.onClick();
+                            setMobileDrawerOpen(false);
+                          }}
+                          sx={{
+                            minHeight: 44,
+                            borderRadius: 2,
+                            fontWeight: isActive ? 700 : 500,
+                            color: isActive ? '#c2410c' : 'text.primary',
+                            bgcolor: isActive ? 'rgba(234, 88, 12, 0.09)' : 'transparent',
+                            border: '1px solid',
+                            borderColor: isActive ? 'rgba(234, 88, 12, 0.22)' : 'transparent',
+                            '&:hover': {
+                              bgcolor: isActive ? 'rgba(234, 88, 12, 0.14)' : 'action.hover'
+                            }
+                          }}
+                        >
+                          <ListItemIcon sx={{ minWidth: 36, color: isActive ? '#ea580c' : 'text.secondary' }}>
+                            {item.icon}
+                          </ListItemIcon>
+                          <ListItemText
+                            primary={item.label}
+                            primaryTypographyProps={{
+                              fontSize: '0.9rem',
+                              fontWeight: isActive ? 700 : 500
+                            }}
+                          />
+                        </ListItemButton>
+                      </ListItem>
+                    );
+                  })}
+                </List>
 
-          {/* Expired-account full-screen interaction lock (header + banner stay above it) */}
-          {isAccountExpired && (
-            <Box
-              data-expiry-overlay="true"
-              aria-hidden="true"
-              onContextMenu={(e) => e.preventDefault()}
-              sx={{
-                position: 'fixed',
-                top: 0,
-                left: 0,
-                right: 0,
-                bottom: 0,
-                zIndex: 1050,
-                bgcolor: 'rgba(15, 23, 42, 0.35)',
-                cursor: 'not-allowed',
-                touchAction: 'none'
-              }}
-            />
-          )}
-
-          {/* View Content */}
-          <Box ref={contentLockRef} sx={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minHeight: 0 }}>
-            <React.Suspense fallback={
-              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', minHeight: 300 }}>
-                <CircularProgress />
-              </Box>
-            }>
-            {currentView === 'pos' && (
-              isSuperAdmin && !user?.restaurant_id ? (
-                <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', p: 4, textAlign: 'center' }}>
-                  <Typography variant="h5" sx={{ fontWeight: 800, mb: 1, color: 'primary.main' }}>Super Administrator Mode</Typography>
-                  <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 480, mb: 3 }}>
-                    The POS Terminal is designed for store staff and requires an active store tenant context. Please use the Superadmin Dashboard to manage stores, tenants, and application updates.
-                  </Typography>
-                  <Button variant="contained" onClick={() => setCurrentView('superadmin')}>
-                    Go to Superadmin Dashboard
+                {/* Mobile Drawer Footer Utilities & Logout */}
+                <Box sx={{ p: 2, borderTop: '1px solid', borderColor: 'divider', display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+                  <Button
+                    fullWidth
+                    variant="text"
+                    startIcon={<LanguageOutlinedIcon fontSize="small" />}
+                    onClick={() => { setMobileDrawerOpen(false); setLanguageModalVisible(true); }}
+                    sx={{ minHeight: 44, justifyContent: 'flex-start', color: 'text.primary', textTransform: 'none' }}
+                  >
+                    Language
+                  </Button>
+                  <Button
+                    fullWidth
+                    variant="text"
+                    startIcon={<KeyboardOutlinedIcon fontSize="small" />}
+                    onClick={() => { setMobileDrawerOpen(false); setKeyboardHelpVisible(true); }}
+                    sx={{ minHeight: 44, justifyContent: 'flex-start', color: 'text.primary', textTransform: 'none' }}
+                  >
+                    Keyboard Shortcuts
+                  </Button>
+                  <Button
+                    fullWidth
+                    variant="text"
+                    startIcon={themeMode === 'light' ? <Brightness4Icon fontSize="small" /> : <Brightness7Icon fontSize="small" />}
+                    onClick={() => { toggleTheme(); setMobileDrawerOpen(false); }}
+                    sx={{ minHeight: 44, justifyContent: 'flex-start', color: 'text.primary', textTransform: 'none' }}
+                  >
+                    {themeMode === 'light' ? 'Dark Mode' : 'Light Mode'}
+                  </Button>
+                  <Divider sx={{ my: 0.5 }} />
+                  <Button
+                    fullWidth
+                    variant="outlined"
+                    color="error"
+                    startIcon={<LogOutIcon fontSize="small" />}
+                    onClick={() => { setMobileDrawerOpen(false); handleLogout(); }}
+                    sx={{ minHeight: 44, justifyContent: 'flex-start', textTransform: 'none', fontWeight: 700 }}
+                  >
+                    Logout
                   </Button>
                 </Box>
-              ) : (
-                <POSScreen
-                  user={user}
-                  token={token}
-                  onLogout={handleLogout}
-                  isFocusMode={posFocusMode}
-                  onFocusModeChange={handleFocusModeChange}
-                  cart={cart}
-                  setCart={setCart}
-                  discountType={discountType}
-                  setDiscountType={setDiscountType}
-                  discountValue={discountValue}
-                  setDiscountValue={setDiscountValue}
-                  paymentMode={paymentMode}
-                  setPaymentMode={setPaymentMode}
-                  taxType={taxType}
-                  setTaxType={setTaxType}
-                  receiptSettings={receiptSettings}
-                  setReceiptSettings={setReceiptSettings}
-                  pricingMode={pricingMode}
-                  onPricingModeChange={handleGlobalPricingModeChange}
-                  onNavigate={setCurrentView}
-                  netStatus={netStatus}
-                  onManualSync={() => SyncService.triggerManualSync(token)}
+              </Drawer>
+
+              {/* Expired-account full-screen interaction lock (header + banner stay above it) */}
+              {isAccountExpired && (
+                <Box
+                  data-expiry-overlay="true"
+                  aria-hidden="true"
+                  onContextMenu={(e) => e.preventDefault()}
+                  sx={{
+                    position: 'fixed',
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    zIndex: 1050,
+                    bgcolor: 'rgba(15, 23, 42, 0.35)',
+                    cursor: 'not-allowed',
+                    touchAction: 'none'
+                  }}
                 />
-              )
-            )}
-            {currentView === 'superbill_billing' && user?.feature_superbill && (
-              <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <SuperBillBilling
-                  user={user}
-                  token={token}
-                  cart={cart}
-                  setCart={setCart}
-                  discountType={discountType}
-                  setDiscountType={setDiscountType}
-                  discountValue={discountValue}
-                  setDiscountValue={setDiscountValue}
-                  paymentMode={paymentMode}
-                  setPaymentMode={setPaymentMode}
-                  taxType={taxType}
-                  setTaxType={setTaxType}
-                  receiptSettings={receiptSettings}
-                  setReceiptSettings={setReceiptSettings}
-                  onNavigate={setCurrentView}
-                />
+              )}
+
+              {/* View Content */}
+              <Box ref={contentLockRef} sx={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden', minHeight: 0 }}>
+                <React.Suspense fallback={
+                  <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', minHeight: 300 }}>
+                    <CircularProgress />
+                  </Box>
+                }>
+                  {currentView === 'pos' && (
+                    isSuperAdmin && !user?.restaurant_id ? (
+                      <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', p: 4, textAlign: 'center' }}>
+                        <Typography variant="h5" sx={{ fontWeight: 800, mb: 1, color: 'primary.main' }}>Super Administrator Mode</Typography>
+                        <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 480, mb: 3 }}>
+                          The POS Terminal is designed for store staff and requires an active store tenant context. Please use the Superadmin Dashboard to manage stores, tenants, and application updates.
+                        </Typography>
+                        <Button variant="contained" onClick={() => setCurrentView('superadmin')}>
+                          Go to Superadmin Dashboard
+                        </Button>
+                      </Box>
+                    ) : (
+                      <POSScreen
+                        user={user}
+                        token={token}
+                        onLogout={handleLogout}
+                        isFocusMode={posFocusMode}
+                        onFocusModeChange={handleFocusModeChange}
+                        cart={cart}
+                        setCart={setCart}
+                        discountType={discountType}
+                        setDiscountType={setDiscountType}
+                        discountValue={discountValue}
+                        setDiscountValue={setDiscountValue}
+                        paymentMode={paymentMode}
+                        setPaymentMode={setPaymentMode}
+                        taxType={taxType}
+                        setTaxType={setTaxType}
+                        receiptSettings={receiptSettings}
+                        setReceiptSettings={setReceiptSettings}
+                        pricingMode={pricingMode}
+                        onPricingModeChange={handleGlobalPricingModeChange}
+                        onNavigate={setCurrentView}
+                        netStatus={netStatus}
+                        onManualSync={() => SyncService.triggerManualSync(token)}
+                      />
+                    )
+                  )}
+                  {currentView === 'superbill_billing' && user?.feature_superbill && (
+                    <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                      <SuperBillBilling
+                        user={user}
+                        token={token}
+                        cart={cart}
+                        setCart={setCart}
+                        discountType={discountType}
+                        setDiscountType={setDiscountType}
+                        discountValue={discountValue}
+                        setDiscountValue={setDiscountValue}
+                        paymentMode={paymentMode}
+                        setPaymentMode={setPaymentMode}
+                        taxType={taxType}
+                        setTaxType={setTaxType}
+                        receiptSettings={receiptSettings}
+                        setReceiptSettings={setReceiptSettings}
+                        onNavigate={setCurrentView}
+                      />
+                    </Box>
+                  )}
+                  {currentView === 'superbill_items' && user?.feature_superbill && (
+                    <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                      <SuperBillItems user={user} token={localStorage.getItem('ARISO_RETAIL_TOKEN') || ''} />
+                    </Box>
+                  )}
+                  {currentView === 'cashier' && (
+                    <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                      <CashierDashboard user={user} token={token} onLogout={handleLogout} />
+                    </Box>
+                  )}
+                  {currentView === 'inventory' && isSalesman && (
+                    <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                      <AdminPanel user={user} token={token} initialTab={5} isSalesmanView={true} />
+                    </Box>
+                  )}
+                  {currentView === 'inventory' && !isSalesman && !isWarehouseManager && (
+                    <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                      <AdminPanel user={user} token={token} initialTab={5} />
+                    </Box>
+                  )}
+                  {(currentView === 'warehouse' || (isWarehouseManager && (currentView === 'admin' || currentView === 'inventory'))) && (
+                    <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                      <AdminPanel user={user} token={token} initialTab={5} isWarehouseManagerView={true} />
+                    </Box>
+                  )}
+                  {currentView === 'admin' && !isWarehouseManager && (
+                    <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                      <AdminPanel user={user} token={token} />
+                    </Box>
+                  )}
+                  {currentView === 'day_end' && (
+                    <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                      <DayEndDashboard user={user} token={token} />
+                    </Box>
+                  )}
+                  {currentView === 'payment_reconciliation' && hasReconciliationPermission && (
+                    <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                      <PaymentReconciliationSuite user={user} />
+                    </Box>
+                  )}
+                  {currentView === 'payment_reconciliation' && !hasReconciliationPermission && (
+                    <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', p: 4, textAlign: 'center' }}>
+                      <Typography variant="h5" color="error" sx={{ fontWeight: 800, mb: 1 }}>Access Denied</Typography>
+                      <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 460, mb: 3 }}>
+                        Payment Reconciliation is disabled for this store by the Super Administrator.
+                      </Typography>
+                      <Button variant="contained" onClick={() => setCurrentView(isSuperAdmin ? 'superadmin' : (isAdminOrManager ? 'admin' : 'pos'))}>
+                        Return to Dashboard
+                      </Button>
+                    </Box>
+                  )}
+                  {currentView === 'superadmin' && (
+                    <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                      <SuperAdminPanel token={token} />
+                    </Box>
+                  )}
+                  {currentView === 'serial_numbers' && hasSerialNumbersPermission && (
+                    <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+                      <AdminPanel user={user} token={token} initialTab={18} />
+                    </Box>
+                  )}
+                  {currentView === 'serial_numbers' && !hasSerialNumbersPermission && (
+                    <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', p: 4, textAlign: 'center' }}>
+                      <Typography variant="h5" color="error" sx={{ fontWeight: 800, mb: 1 }}>Access Denied</Typography>
+                      <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 460, mb: 3 }}>
+                        Product Serial Number Tracking is disabled for this store or account by the Super Administrator.
+                      </Typography>
+                      <Button variant="contained" onClick={() => setCurrentView(isSuperAdmin ? 'superadmin' : (isAdminOrManager ? 'admin' : 'pos'))}>
+                        Return to Dashboard
+                      </Button>
+                    </Box>
+                  )}
+                </React.Suspense>
               </Box>
-            )}
-            {currentView === 'superbill_items' && user?.feature_superbill && (
-              <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <SuperBillItems user={user} token={localStorage.getItem('ARISO_RETAIL_TOKEN') || ''} />
-              </Box>
-            )}
-            {currentView === 'cashier' && (
-              <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <CashierDashboard user={user} token={token} onLogout={handleLogout} />
-              </Box>
-            )}
-            {currentView === 'inventory' && isSalesman && (
-              <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <AdminPanel user={user} token={token} initialTab={5} isSalesmanView={true} />
-              </Box>
-            )}
-            {currentView === 'inventory' && !isSalesman && !isWarehouseManager && (
-              <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <AdminPanel user={user} token={token} initialTab={5} />
-              </Box>
-            )}
-            {(currentView === 'warehouse' || (isWarehouseManager && (currentView === 'admin' || currentView === 'inventory'))) && (
-              <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <AdminPanel user={user} token={token} initialTab={5} isWarehouseManagerView={true} />
-              </Box>
-            )}
-            {currentView === 'admin' && !isWarehouseManager && (
-              <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <AdminPanel user={user} token={token} />
-              </Box>
-            )}
-            {currentView === 'day_end' && (
-              <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <DayEndDashboard user={user} token={token} />
-              </Box>
-            )}
-            {currentView === 'payment_reconciliation' && hasReconciliationPermission && (
-              <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <PaymentReconciliationSuite user={user} />
-              </Box>
-            )}
-            {currentView === 'payment_reconciliation' && !hasReconciliationPermission && (
-              <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', p: 4, textAlign: 'center' }}>
-                <Typography variant="h5" color="error" sx={{ fontWeight: 800, mb: 1 }}>Access Denied</Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 460, mb: 3 }}>
-                  Payment Reconciliation is disabled for this store by the Super Administrator.
-                </Typography>
-                <Button variant="contained" onClick={() => setCurrentView(isSuperAdmin ? 'superadmin' : (isAdminOrManager ? 'admin' : 'pos'))}>
-                  Return to Dashboard
-                </Button>
-              </Box>
-            )}
-            {currentView === 'superadmin' && (
-              <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <SuperAdminPanel token={token} />
-              </Box>
-            )}
-            {currentView === 'serial_numbers' && hasSerialNumbersPermission && (
-              <Box sx={{ flex: 1, height: '100%', overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
-                <AdminPanel user={user} token={token} initialTab={18} />
-              </Box>
-            )}
-            {currentView === 'serial_numbers' && !hasSerialNumbersPermission && (
-              <Box sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', p: 4, textAlign: 'center' }}>
-                <Typography variant="h5" color="error" sx={{ fontWeight: 800, mb: 1 }}>Access Denied</Typography>
-                <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 460, mb: 3 }}>
-                  Product Serial Number Tracking is disabled for this store or account by the Super Administrator.
-                </Typography>
-                <Button variant="contained" onClick={() => setCurrentView(isSuperAdmin ? 'superadmin' : (isAdminOrManager ? 'admin' : 'pos'))}>
-                  Return to Dashboard
-                </Button>
-              </Box>
-            )}
-            </React.Suspense>
-          </Box>
-        </Box>
-        {renderSessionConflictDialog()}
-        <AppUpdateModal
-          open={updateModalOpen}
-          updateInfo={updateInfo}
-          onClose={() => setUpdateModalOpen(false)}
-        />
-      </ThemeProvider>
-      </DataRefreshProvider>
+            </Box>
+            {renderSessionConflictDialog()}
+            <AppUpdateModal
+              open={updateModalOpen}
+              updateInfo={updateInfo}
+              onClose={() => setUpdateModalOpen(false)}
+            />
+          </ThemeProvider>
+        </DataRefreshProvider>
       </NotificationProvider>
     </LanguageProvider>
   );

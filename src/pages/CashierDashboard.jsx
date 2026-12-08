@@ -10,6 +10,7 @@ import CalculateOutlinedIcon from '@mui/icons-material/CalculateOutlined';
 import { FileText } from 'lucide-react';
 import { apiFetch, getApiUrl } from '../utils/api';
 import { generateLocalHtmlReceipt, generateLocalEscPosReceipt, safeUtf8ToBase64, is2InchPaper, printHtmlSilentlyViaIframe } from '../utils/localReceiptGenerator';
+import { getReceiptTemplate } from '../utils/receiptTemplates';
 import { useNotify } from '../context/NotificationContext';
 import { useDataRefresh } from '../context/DataRefreshContext';
 import CashDenominationModal from '../components/day_end/CashDenominationModal';
@@ -276,7 +277,7 @@ export default function CashierDashboard({ user, token, onLogout }) {
       let lastErr = null;
 
       if (window.electron) {
-        const isCompactRaster = (receiptSettings?.receipt_format || 'standard') === 'compact_mrp';
+        const isCompactRaster = getReceiptTemplate(receiptSettings?.receipt_format).isRasterEscPos;
         if (isCompactRaster && window.electron.printWindowsRaw) {
           try {
             const rawEscPos = generateLocalEscPosReceipt(orderPayload, orderItems, user || {}, receiptSettings);
