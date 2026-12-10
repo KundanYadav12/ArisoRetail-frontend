@@ -911,6 +911,26 @@ export default function InventorySuite({
                 </Typography>
               </Paper>
             </Grid>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }}>
+              <Paper
+                variant="outlined"
+                onClick={() => { setStockStatusFilter('negative_stock'); setSubTab('catalog'); }}
+                sx={{ p: 2, borderRadius: 2.5, borderLeft: '4px solid #dc2626', cursor: 'pointer', '&:hover': { bgcolor: '#fef2f2' } }}
+              >
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Typography variant="caption" sx={{ fontWeight: 800, textTransform: 'uppercase', color: '#dc2626' }}>
+                    Negative Stock
+                  </Typography>
+                  <AlertTriangle size={16} color="#dc2626" />
+                </Box>
+                <Typography variant="h5" sx={{ fontWeight: 800, mt: 0.5, color: '#dc2626' }}>
+                  {stockReportData?.summary?.negative_stock_count ?? (stockReportData?.items || []).filter(r => (parseFloat(r.current_stock || 0) - parseFloat(r.reserved_stock || 0)) < 0).length}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Oversold / negative balance items
+                </Typography>
+              </Paper>
+            </Grid>
           </Grid>
 
           {/* Workflow Status Bar: Requests, In-Transit, POs */}
@@ -1148,6 +1168,7 @@ export default function InventorySuite({
                     <MenuItem value="in_stock">In Stock Only</MenuItem>
                     <MenuItem value="low_stock">Low Stock Alerts Only</MenuItem>
                     <MenuItem value="out_of_stock">Out of Stock Only</MenuItem>
+                    <MenuItem value="negative_stock">Negative Stock Only</MenuItem>
                   </Select>
                 </FormControl>
               </Grid>
@@ -1165,6 +1186,7 @@ export default function InventorySuite({
                   <TableCell align="right" sx={{ fontWeight: 700 }}>Physical Stock</TableCell>
                   <TableCell align="right" sx={{ fontWeight: 700, color: 'warning.main' }}>Reserved</TableCell>
                   <TableCell align="right" sx={{ fontWeight: 800, color: 'primary.main' }}>Available to Sell</TableCell>
+                  <TableCell align="right" sx={{ fontWeight: 800, color: 'error.main' }}>Negative</TableCell>
                   <TableCell align="center" sx={{ fontWeight: 700 }}>Unit</TableCell>
                   <TableCell align="right" sx={{ fontWeight: 700 }}>Low Threshold</TableCell>
                   <TableCell align="center" sx={{ fontWeight: 700 }}>Status</TableCell>
@@ -1174,13 +1196,13 @@ export default function InventorySuite({
               <TableBody>
                 {loadingCatalog ? (
                   <TableRow>
-                    <TableCell colSpan={10} align="center" sx={{ py: 6 }}>
+                    <TableCell colSpan={11} align="center" sx={{ py: 6 }}>
                       <CircularProgress size={28} />
                     </TableCell>
                   </TableRow>
                 ) : (stockReportData.items || []).length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={10} align="center" sx={{ py: 6, color: 'text.secondary' }}>
+                    <TableCell colSpan={11} align="center" sx={{ py: 6, color: 'text.secondary' }}>
                       No inventory records match the selected filter.
                     </TableCell>
                   </TableRow>
@@ -1188,7 +1210,9 @@ export default function InventorySuite({
                   (stockReportData.items || []).map(row => {
                     const curStock = parseFloat(row.current_stock) || 0;
                     const resStock = parseFloat(row.reserved_stock) || 0;
-                    const availStock = Math.max(0, curStock - resStock) || 0;
+                    const netStock = curStock - resStock;
+                    const availStock = Math.max(0, netStock) || 0;
+                    const negStock = netStock < 0 ? Math.abs(netStock) : 0;
                     const lowThresh = parseFloat(row.low_stock_threshold || row.min_stock) || 10;
                     const isOutOfStock = availStock <= 0;
                     const isLowStock = !isOutOfStock && availStock <= lowThresh;
@@ -1214,6 +1238,9 @@ export default function InventorySuite({
                         </TableCell>
                         <TableCell align="right" sx={{ fontWeight: 800, color: isOutOfStock ? 'error.main' : isLowStock ? 'warning.main' : 'success.main', fontSize: '0.95rem' }}>
                           {availStock.toFixed(decimals)}
+                        </TableCell>
+                        <TableCell align="right" sx={{ fontWeight: 800, color: negStock > 0 ? 'error.main' : 'text.secondary', fontSize: '0.95rem' }}>
+                          {negStock > 0 ? `-${negStock.toFixed(decimals)}` : '0'}
                         </TableCell>
                         <TableCell align="center">
                           <Chip label={row.unit || 'pcs'} size="small" variant="outlined" />
