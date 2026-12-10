@@ -418,6 +418,33 @@ export default function POS({
   const [quickPayConfirm, setQuickPayConfirm] = useState(null);
   const lastOrderRef = useRef(null);
 
+  const allowNegativeStock = Boolean(
+    receiptSettings && (receiptSettings.allow_negative_stock === 1 || receiptSettings.allow_negative_stock === true || receiptSettings.allow_negative_stock === '1')
+  );
+
+  const handleToggleNegativeStock = async () => {
+    const nextVal = allowNegativeStock ? 0 : 1;
+    const nextSettings = { ...(receiptSettings || {}), allow_negative_stock: nextVal };
+    setReceiptSettings(nextSettings);
+    try {
+      setTenantItem('ariso_offline_receipt_settings', JSON.stringify(nextSettings));
+    } catch (_) {}
+    window.dispatchEvent(new CustomEvent('receipt_settings_updated', { detail: nextSettings }));
+    notify.info(
+      nextVal === 1
+        ? 'Negative Stock ENABLED — out-of-stock items can now be added to cart.'
+        : 'Negative Stock DISABLED — out-of-stock items are blocked.',
+      'Inventory Mode',
+      2500
+    );
+    try {
+      await apiFetch('/api/settings/receipt', {
+        method: 'POST',
+        body: { allow_negative_stock: nextVal }
+      });
+    } catch (_) {}
+  };
+
   const activeKeybindingsPayload = (() => {
     const deviceOv = getDeviceOverrideKeybindings();
     if (deviceOv?.enabled) return deviceOv;
@@ -1058,7 +1085,7 @@ export default function POS({
     const prodId = product.id || product.menu_item_id || product.product_id;
 
     // Dynamic Available Stock Check (physical current_stock - reserved_stock)
-    if (product.track_inventory !== 0 && product.current_stock !== null && product.current_stock !== undefined) {
+    if (!allowNegativeStock && product.track_inventory !== 0 && product.current_stock !== null && product.current_stock !== undefined) {
       const physical = parseFloat(product.current_stock || 0);
       const reserved = parseFloat(product.reserved_stock || 0);
       const available = Math.max(0, physical - reserved);
@@ -1189,7 +1216,7 @@ export default function POS({
       ? parseFloat(product.wholesale_price)
       : parseFloat(product.price || product.selling_price || 0);
     const price = rate !== undefined && rate !== null ? parseFloat(rate) : menuPrice;
-    if (product.track_inventory !== 0 && product.current_stock !== null && product.current_stock !== undefined) {
+    if (!allowNegativeStock && product.track_inventory !== 0 && product.current_stock !== null && product.current_stock !== undefined) {
       const available = Math.max(0, parseFloat(product.current_stock || 0) - parseFloat(product.reserved_stock || 0));
       if (weightKg > available) {
         notify?.warning(
@@ -1320,7 +1347,7 @@ export default function POS({
     if (weightData.isPcs && product) {
       const qty = parseInt(weightData.quantity, 10) || 1;
       const rate = parseFloat(weightData.pricePerBaseUnit);
-      if (product.track_inventory !== 0 && product.current_stock !== null && product.current_stock !== undefined) {
+      if (!allowNegativeStock && product.track_inventory !== 0 && product.current_stock !== null && product.current_stock !== undefined) {
         const available = Math.max(0, parseFloat(product.current_stock || 0) - parseFloat(product.reserved_stock || 0));
         const inCartQty = cart
           .filter((item) => isCartItemMatchingProduct(item, product) && !item.is_weight_based)
@@ -1344,7 +1371,7 @@ export default function POS({
     }
 
     // Dynamic Available Stock Check for Weight items
-    if (product && product.track_inventory !== 0 && product.current_stock !== null && product.current_stock !== undefined) {
+    if (!allowNegativeStock && product && product.track_inventory !== 0 && product.current_stock !== null && product.current_stock !== undefined) {
       const physical = parseFloat(product.current_stock || 0);
       const reserved = parseFloat(product.reserved_stock || 0);
       const available = Math.max(0, physical - reserved);
@@ -1586,7 +1613,7 @@ export default function POS({
       : unitPrice;
 
     // Stock check if linked to inventory-tracked product
-    if (linkedProd && linkedProd.track_inventory !== 0 && linkedProd.current_stock !== null && linkedProd.current_stock !== undefined) {
+    if (!allowNegativeStock && linkedProd && linkedProd.track_inventory !== 0 && linkedProd.current_stock !== null && linkedProd.current_stock !== undefined) {
       const available = Math.max(0, parseFloat(linkedProd.current_stock || 0) - parseFloat(linkedProd.reserved_stock || 0));
       const inCartQty = cart
         .filter((item, i) => i !== editingOpenItemIndex && isCartItemMatchingProduct(item, linkedProd))
@@ -1706,7 +1733,7 @@ export default function POS({
     // Stock check if linked to inventory-tracked product
     if (item.is_stock_linked && item.product_id && delta > 0) {
       const catalogItem = (menuItems || []).find(p => (p.id || p.menu_item_id) === item.product_id);
-      if (catalogItem && catalogItem.track_inventory !== 0 && catalogItem.current_stock !== null && catalogItem.current_stock !== undefined) {
+      if (!allowNegativeStock && catalogItem && catalogItem.track_inventory !== 0 && catalogItem.current_stock !== null && catalogItem.current_stock !== undefined) {
         const available = Math.max(0, parseFloat(catalogItem.current_stock || 0) - parseFloat(catalogItem.reserved_stock || 0));
         const totalInCartExceptThis = cart
           .filter((it, i) => i !== index && isCartItemMatchingProduct(it, catalogItem))
@@ -2365,7 +2392,9 @@ export default function POS({
             const matchedItem = cartWithTax.find(c => (c.product_id || c.id || c.menu_item_id) === (prod.id || prod.menu_item_id));
             if (matchedItem && prod.current_stock !== null && prod.current_stock !== undefined) {
               const deduction = matchedItem.is_weight_based ? (parseFloat(matchedItem.item_weight) || 1) : (matchedItem.quantity || 1);
-              const newStock = Math.max(0, parseFloat(prod.current_stock) - deduction);
+              const newStock = allowNegativeStock
+                ? (parseFloat(prod.current_stock) - deduction)
+                : Math.max(0, parseFloat(prod.current_stock) - deduction);
               return { ...prod, current_stock: newStock };
             }
             return prod;
@@ -3376,6 +3405,28 @@ export default function POS({
               title="Open Barcode Sticker Designer & Printer"
             >
               <Tag size={14} /> Stickers
+            </button>
+
+            {/* Universal Negative Stock Toggle Pill */}
+            <button
+              type="button"
+              id="pos-negative-stock-toggle"
+              className="pos-control-pill"
+              style={{
+                ...styles.controlPill,
+                backgroundColor: allowNegativeStock ? 'rgba(239, 68, 68, 0.14)' : colors.bgInput,
+                color: allowNegativeStock ? '#EF4444' : colors.textPrimary,
+                borderColor: allowNegativeStock ? '#EF4444' : colors.borderColor,
+                fontWeight: allowNegativeStock ? '800' : '600',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                cursor: 'pointer'
+              }}
+              onClick={handleToggleNegativeStock}
+              title={allowNegativeStock ? 'Negative Stock Allowed (Click to Disable)' : 'Allow Selling Out-of-Stock Items (Negative Stock)'}
+            >
+              <AlertTriangle size={14} /> {allowNegativeStock ? 'Negative Stock: ON' : 'Negative Stock'}
             </button>
 
             {/* Open / Custom Item Button (F1 / Ctrl+O) */}
