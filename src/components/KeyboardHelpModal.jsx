@@ -1,35 +1,35 @@
 import React from 'react';
 import { Keyboard, X } from 'lucide-react';
+import { DEFAULT_KEYBINDINGS, formatBindingDisplay } from '../utils/keybindings';
 
-export default function KeyboardHelpModal({ isOpen, onClose }) {
+export default function KeyboardHelpModal({ isOpen, onClose, keybindings = null }) {
   if (!isOpen) return null;
 
-  const shortcutList = [
-    { key: 'F1 / Ctrl+O', label: 'Add Open / Custom Item to Sale' },
-    { key: 'In Open Item: Enter ↵', label: 'Advance Field / Instant Add from Qty' },
-    { key: 'In Open Item: Ctrl+Enter', label: 'Instant Confirm & Add Custom Item to Cart' },
-    { key: 'In Open Item: Alt+M', label: 'Jump to MRP Field' },
-    { key: 'In Open Item: Alt+0/5/1/8/2/C', label: 'Quick Select GST Rate (0%, 5%, 12%, 18%, 28%, Custom)' },
-    { key: 'In Open Item: Alt+D / Alt+F / Alt+P', label: 'Jump to Discount / Switch Flat ₹ / % Pct' },
-    { key: 'In Open Item: Alt+L', label: 'Toggle Link to Inventory Product' },
-    { key: 'F2 / Ctrl+F', label: 'Focus Product Search' },
-    { key: 'F3', label: 'Focus Shopping Cart' },
+  const activeBindings = Array.isArray(keybindings?.bindings) ? keybindings.bindings : DEFAULT_KEYBINDINGS;
+  const sepNumpad = Boolean(keybindings?.separate_numpad_enter);
+
+  const dynamicList = activeBindings
+    .filter(b => b.enabled && b.key_code)
+    .map(b => {
+      const keyStr = formatBindingDisplay(b, sepNumpad);
+      let desc = b.label;
+      if (b.payment_mode && b.auto_complete) {
+        desc += b.print ? ' (Complete & Print)' : ' (Complete, No Print)';
+      } else if (b.payment_mode) {
+        desc += ' (Select & Open Checkout)';
+      }
+      return { key: keyStr, label: desc };
+    });
+
+  const helperList = [
     { key: 'F4', label: 'Held Receipts / Parked Sales' },
-    { key: 'F5', label: 'Manual Weight Input Modal / Jump to Qty field' },
-    { key: 'F6', label: 'Jump to Rate Field in Weight / Qty Popup' },
-    { key: 'F7', label: 'Apply Discount' },
-    { key: 'F8', label: 'Open Checkout / Payment Screen' },
-    { key: 'F9', label: 'Select Cash Payment' },
-    { key: 'F10', label: 'Select UPI / QR Payment' },
-    { key: 'F11', label: 'Select Card Payment' },
-    { key: 'F12', label: 'Complete Sale & Print Receipt' },
-    { key: 'Esc', label: 'Close Active Modal / Cancel' },
     { key: 'Delete', label: 'Remove Selected Cart Item' },
     { key: '+ / -', label: 'Increase / Decrease Quantity' },
     { key: 'Arrow Up/Down', label: 'Navigate Products / Cart' },
-    { key: 'Enter', label: 'Confirm / Add Product' },
     { key: '? / Ctrl+/', label: 'Toggle Keyboard Shortcuts Guide' },
   ];
+
+  const shortcutList = [...dynamicList, ...helperList];
 
   return (
     <div style={styles.overlay} onClick={onClose}>
