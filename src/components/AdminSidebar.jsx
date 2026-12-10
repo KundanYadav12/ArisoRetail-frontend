@@ -44,7 +44,8 @@ import {
   RotateCcw,
   PanelLeftClose,
   PanelLeftOpen,
-  Globe
+  Globe,
+  Keyboard
 } from 'lucide-react';
 
 export const ADMIN_NAV_GROUPS = [
@@ -208,6 +209,12 @@ export const ADMIN_NAV_GROUPS = [
         label: 'Receipt & Settings',
         icon: Settings,
         description: 'Receipt headers, footers and numbering sequences'
+      },
+      {
+        tabId: 20,
+        label: 'Keyboard Shortcuts',
+        icon: Keyboard,
+        description: 'POS hotkeys, quick-pay & print bindings'
       },
       {
         tabId: 8,

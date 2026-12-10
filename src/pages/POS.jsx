@@ -1,5 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { useKeyboardShortcuts } from '../utils/useKeyboardShortcuts';
+import { usePosHotkeys } from '../utils/useKeyboardShortcuts';
+import {
+  getBindingLabelForAction,
+  getCachedKeybindings,
+  getDeviceOverrideKeybindings,
+  fetchKeybindingsFromServer
+} from '../utils/keybindings';
 import WeightInputModal from '../components/WeightInputModal';
 import SerialSelectionModal from '../components/SerialSelectionModal';
 import CartQtyEditModal from '../components/CartQtyEditModal';
@@ -95,6 +101,7 @@ export default function POS({
   setTaxType: sharedSetTaxType,
   receiptSettings: sharedReceiptSettings,
   setReceiptSettings: sharedSetReceiptSettings,
+  keybindings: propKeybindings,
   onNavigate,
   netStatus: propNetStatus,
   onManualSync: propManualSync,
@@ -405,6 +412,39 @@ export default function POS({
   const [localReceiptSettings, localSetReceiptSettings] = useState(null);
   const receiptSettings = sharedReceiptSettings !== undefined ? sharedReceiptSettings : localReceiptSettings;
   const setReceiptSettings = sharedSetReceiptSettings !== undefined ? sharedSetReceiptSettings : localSetReceiptSettings;
+
+  const [localKeybindings, setLocalKeybindings] = useState(() => propKeybindings || getCachedKeybindings());
+  const [sequenceHint, setSequenceHint] = useState(null);
+  const [quickPayConfirm, setQuickPayConfirm] = useState(null);
+  const lastOrderRef = useRef(null);
+
+  const activeKeybindingsPayload = (() => {
+    const deviceOv = getDeviceOverrideKeybindings();
+    if (deviceOv?.enabled) return deviceOv;
+    return propKeybindings || localKeybindings || getCachedKeybindings();
+  })();
+  const activeBindings = activeKeybindingsPayload.bindings || [];
+  const separateNumpadEnter = Boolean(activeKeybindingsPayload.separate_numpad_enter);
+
+  useEffect(() => {
+    if (propKeybindings) {
+      setLocalKeybindings(propKeybindings);
+    }
+  }, [propKeybindings]);
+
+  useEffect(() => {
+    const handleKbUpdated = (e) => {
+      if (e.detail && typeof e.detail === 'object') {
+        setLocalKeybindings(e.detail);
+        notify.info('Shortcuts updated', 'Keybindings', 2000);
+      }
+    };
+    window.addEventListener('keybindings_updated', handleKbUpdated);
+    if (!propKeybindings) {
+      fetchKeybindingsFromServer().then(kb => { if (kb) setLocalKeybindings(kb); }).catch(() => {});
+    }
+    return () => window.removeEventListener('keybindings_updated', handleKbUpdated);
+  }, [propKeybindings]);
 
   useEffect(() => {
     const handleReceiptUpdated = (e) => {
@@ -2531,10 +2571,6 @@ export default function POS({
 
   const executePrintWorkflow = async (invoiceNo, orderPayload, effectivePaymentMode, cartItems, workflowAction) => {
     const action = (workflowAction || 'print_receipt_only').toLowerCase();
-    if (action === 'save_only') {
-      return;
-    }
-
     const orderData = {
       unique_order_number: invoiceNo,
       subtotal: parseFloat(orderPayload.subtotal || 0).toFixed(2),
@@ -2549,6 +2585,10 @@ export default function POS({
       created_at: new Date().toISOString(),
       tax_type: taxType
     };
+    lastOrderRef.current = { order: orderData, items: cartItems };
+    if (action === 'save_only') {
+      return;
+    }
 
     // Find default receipt & KOT printers (prioritize configured LAN/network thermal printers with IP address)
     const defaultReceiptPrn = printersList.find(p => (p.is_default_receipt === 1 || p.is_default_receipt === true) && (p.type === 'lan' || p.type === 'network' || !!p.ip_address)) ||
@@ -2820,176 +2860,230 @@ export default function POS({
                          heldReceiptsModalOpen ||
                          Boolean(quickEditProduct);
 
-  // Keyboard Shortcuts Registration
-  useKeyboardShortcuts({
-    'F1': (e) => {
-      e?.preventDefault();
-      if (!isAnyModalOpen) {
-        handleOpenAddOpenItem();
-      }
-    },
-    'Ctrl+O': (e) => {
-      e?.preventDefault();
-      if (!isAnyModalOpen) {
-        handleOpenAddOpenItem();
-      }
-    },
-    'Alt+O': (e) => {
-      e?.preventDefault();
-      if (!isAnyModalOpen) {
-        handleOpenAddOpenItem();
-      }
-    },
-    'F2': (e) => {
-      e?.preventDefault();
-      autoFocusSearch();
-    },
-    'Ctrl+F': (e) => {
-      e?.preventDefault();
-      autoFocusSearch();
-    },
-    'Ctrl+E': (e) => {
-      e?.preventDefault();
-      const selected = filteredProducts[selectedProductIndex];
-      if (selected) {
-        openQuickEdit(selected);
-      }
-    },
-    'F3': (e) => {
-      e?.preventDefault();
-      if (cart.length > 0) setSelectedCartIndex(0);
-    },
-    'F4': (e) => {
-      e?.preventDefault();
-      if (heldReceiptsModalOpen) {
-        setHeldReceiptsModalOpen(false);
-      } else {
-        loadHeldReceipts();
-        setHeldReceiptsModalOpen(true);
-      }
-    },
-    'F5': (e) => {
-      e?.preventDefault();
-      const selected = filteredProducts[selectedProductIndex];
-      if (selected) {
-        setSelectedWeightProduct(selected);
-        setModalIsPcs(false);
-        setModalShowPrice(true);
-        setWeightModalVisible(true);
-      }
-    },
-    'F6': (e) => {
-      e?.preventDefault();
-      const selected = filteredProducts[selectedProductIndex] || menuItems.find(p => p.is_weight_based);
-      if (selected) {
-        handleWeightConfirm({
-          product: selected,
-          weightInKg: 1.250,
-          displayWeight: 1.250,
-          unit: 'kg',
-          pricePerBaseUnit: parseFloat(selected.price || 0),
-          calculatedTotal: 1.250 * parseFloat(selected.price || 0)
-        });
-      }
-    },
-    'F7': (e) => {
-      e?.preventDefault();
-      if (cart.length > 0 && !holdingReceipt) {
-        handleHoldReceipt();
-      }
-    },
-    'F8': (e) => {
-      e?.preventDefault();
-      if (cart.length > 0 && !submittingSale) {
+  const isStage2Enabled = receiptSettings
+    ? (receiptSettings.enable_stage2_popup === 1 || receiptSettings.enable_stage2_popup === true || receiptSettings.enable_stage2_popup === '1' || receiptSettings.enable_stage2_popup === 'true')
+    : true;
+
+  const handleCheckpointCheckout = (openCheckoutBinding = null) => {
+    if (cart.length === 0) {
+      notify.warning('Cart is empty', 'Checkout', 2000);
+      return;
+    }
+    if (submittingSale) return;
+
+    const bindingObj = openCheckoutBinding || activeBindings.find(b => b.action_id === 'open_checkout') || {};
+    const targetMode = bindingObj.payment_mode || paymentMode || 'cash';
+    const shouldPrint = bindingObj.print !== false;
+
+    // Stage 2 OFF: complete sale immediately & print receipt at checkpoint
+    if (!isStage2Enabled) {
+      if (targetMode === 'cash') {
         setCashReceived(grandTotal.toFixed(2));
-        setCheckoutVisible(true);
       }
-    },
-    'F9': (e) => {
-      e?.preventDefault();
-      if (cart.length > 0 && !submittingSale) {
-        handleCompleteSale('cash', 'print_receipt_only');
+      setPaymentMode(targetMode);
+      handleCompleteSale(targetMode, shouldPrint ? 'print_receipt_only' : 'save_only', 'completed');
+      notify.success(
+        `${targetMode.toUpperCase()} ₹${grandTotal.toFixed(2)} – sale completed${shouldPrint ? ', printing' : ''}`,
+        'Checkpoint Sale',
+        2500
+      );
+      return;
+    }
+
+    // Stage 2 ON and popup is already open: pressing key completes & prints using selected payment mode
+    if (checkoutVisible) {
+      const activeMode = paymentMode || targetMode;
+      handleCompleteSale(activeMode, shouldPrint ? 'print_receipt_only' : 'save_only', 'completed');
+      return;
+    }
+
+    // Stage 2 ON and popup is closed: open Payment Method popup (pre-selecting default mode if configured)
+    if (bindingObj.payment_mode) {
+      setPaymentMode(bindingObj.payment_mode);
+    }
+    setCashReceived(grandTotal.toFixed(2));
+    setCheckoutVisible(true);
+  };
+
+  const executeQuickPay = (binding) => {
+    const mode = binding.payment_mode || paymentMode || 'cash';
+    const modeUpper = mode.toUpperCase();
+    const shouldPrint = binding.print !== false;
+    const actionMode = shouldPrint ? 'print_receipt_only' : 'save_only';
+    if (mode === 'cash') {
+      setCashReceived(grandTotal.toFixed(2));
+    }
+    setPaymentMode(mode);
+    handleCompleteSale(mode, actionMode, 'completed');
+    notify.success(
+      `${modeUpper} ₹${grandTotal.toFixed(2)} – sale completed${shouldPrint ? ', printing' : ''}`,
+      'Quick Pay',
+      2500
+    );
+  };
+
+  const handleTriggeredBinding = (binding) => {
+    if (!binding) return;
+    switch (binding.action_id) {
+      case 'open_item':
+        if (!isAnyModalOpen) handleOpenAddOpenItem();
+        break;
+      case 'focus_search':
+        autoFocusSearch();
+        break;
+      case 'focus_cart':
+        if (cart.length > 0) setSelectedCartIndex(0);
+        break;
+      case 'hold_receipt':
+        if (cart.length === 0) {
+          notify.warning('Cart is empty', 'Hold Receipt', 2000);
+        } else if (!holdingReceipt) {
+          handleHoldReceipt();
+        }
+        break;
+      case 'open_checkout':
+        handleCheckpointCheckout(binding);
+        break;
+      case 'pay_cash':
+      case 'pay_upi':
+      case 'pay_card':
+      case 'pay_credit': {
+        if (cart.length === 0) {
+          notify.warning('Cart is empty', 'Quick Pay', 2000);
+          return;
+        }
+        if (submittingSale) return;
+        const targetMode = binding.payment_mode || 'cash';
+        if (!binding.auto_complete) {
+          setPaymentMode(targetMode);
+          setCashReceived(grandTotal.toFixed(2));
+          setCheckoutVisible(true);
+          return;
+        }
+        if (binding.confirm) {
+          setQuickPayConfirm({ binding, mode: targetMode, amount: grandTotal });
+          return;
+        }
+        executeQuickPay(binding);
+        break;
       }
-    },
-    'End': (e) => {
-      e?.preventDefault();
-      if (cart.length > 0 && !submittingSale) {
-        handleCompleteSale('cash', 'print_receipt_only');
+      case 'complete_sale_print':
+      case 'complete_sale_no_print': {
+        if (cart.length === 0) {
+          notify.warning('Cart is empty', 'Complete Sale', 2000);
+          return;
+        }
+        if (submittingSale) return;
+        const fakeBinding = {
+          ...binding,
+          payment_mode: paymentMode || 'cash',
+          print: binding.action_id === 'complete_sale_print'
+        };
+        if (binding.confirm) {
+          setQuickPayConfirm({ binding: fakeBinding, mode: paymentMode || 'cash', amount: grandTotal });
+          return;
+        }
+        executeQuickPay(fakeBinding);
+        break;
       }
-    },
-    'F10': (e) => {
-      e?.preventDefault();
-      if (cart.length > 0 && !submittingSale) {
-        handleCompleteSale('upi', 'print_receipt_only');
-      }
-    },
-    'F11': (e) => {
-      e?.preventDefault();
-      if (cart.length > 0 && !submittingSale) {
-        handleCompleteSale('card', 'print_receipt_only');
-      }
-    },
-    'F12': (e) => {
-      e?.preventDefault();
-      if (cart.length > 0 && !submittingSale) {
-        handleCompleteSale(paymentMode || 'cash', 'print_receipt_only');
-      }
-    },
-    'ArrowDown': (e) => {
-      if (isAnyModalOpen || cart.length === 0) return;
-      if (searchQuery.trim().length > 0) return;
-      e?.preventDefault();
-      setSelectedCartIndex((prev) => Math.min(cart.length - 1, Math.max(0, prev + 1)));
-    },
-    'ArrowUp': (e) => {
-      if (isAnyModalOpen || cart.length === 0) return;
-      if (searchQuery.trim().length > 0) return;
-      e?.preventDefault();
-      setSelectedCartIndex((prev) => Math.max(0, prev - 1));
-    },
-    'Enter': (e) => {
-      if (isAnyModalOpen || cart.length === 0) return;
-      if (searchQuery.trim().length > 0) return;
-      e?.preventDefault();
-      if (selectedCartIndex >= 0 && selectedCartIndex < cart.length) {
-        openCartItemEdit(selectedCartIndex);
-      }
-    },
-    'Esc': (e) => {
-      e?.preventDefault();
-      if (heldReceiptsModalOpen) {
-        setHeldReceiptsModalOpen(false);
-        return;
-      }
-      handleClearCart();
-    },
-    'Delete': (e) => {
-      if (isAnyModalOpen) return;
-      if (searchQuery.trim().length > 0) return;
-      if (cart.length > 0 && selectedCartIndex >= 0 && selectedCartIndex < cart.length) {
-        e?.preventDefault();
-        removeCartItem(selectedCartIndex);
-      }
-    },
-    '+': (e) => {
-      e?.preventDefault();
-      if (isAnyModalOpen || cart.length === 0) return;
-      if (searchQuery.trim().length > 0) return;
-      if (selectedCartIndex >= 0 && selectedCartIndex < cart.length) {
-        updateCartQty(selectedCartIndex, 1);
-      }
-    },
-    '-': (e) => {
-      e?.preventDefault();
-      if (isAnyModalOpen || cart.length === 0) return;
-      if (searchQuery.trim().length > 0) return;
-      if (selectedCartIndex >= 0 && selectedCartIndex < cart.length) {
-        updateCartQty(selectedCartIndex, -1);
-      }
-    },
-    '?': (e) => setKeyboardHelpVisible((prev) => !prev),
-    'Ctrl+/': (e) => setKeyboardHelpVisible((prev) => !prev),
-  }, [cart, selectedCartIndex, searchQuery, isAnyModalOpen, filteredProducts, selectedProductIndex, grandTotal, paymentMode, cashReceived, submittingSale, checkoutVisible, heldReceiptsModalOpen, handleClearCart]);
+      case 'reprint_last_receipt':
+        if (lastOrderRef.current?.order) {
+          const { order, items } = lastOrderRef.current;
+          executePrintWorkflow(order.unique_order_number, order, order.payment_mode, items, 'print_receipt_only');
+        } else {
+          notify.info('No recent receipt in this session to reprint.', 'Reprint', 2000);
+        }
+        break;
+      case 'clear_cart':
+        if (quickPayConfirm) {
+          setQuickPayConfirm(null);
+          return;
+        }
+        if (heldReceiptsModalOpen) {
+          setHeldReceiptsModalOpen(false);
+          return;
+        }
+        if (checkoutVisible) {
+          setCheckoutVisible(false);
+          return;
+        }
+        handleClearCart();
+        break;
+      default:
+        break;
+    }
+  };
+
+  // Shared Configurable POS Hotkey Manager
+  usePosHotkeys({
+    bindings: activeBindings,
+    separateNumpadEnter,
+    activeContext: checkoutVisible ? 'checkout' : 'pos',
+    isModalBlocking: isAnyModalOpen,
+    onTriggerAction: handleTriggeredBinding,
+    onSequenceHint: setSequenceHint,
+    legacyShortcuts: {
+      'Ctrl+O': () => { if (!isAnyModalOpen) handleOpenAddOpenItem(); },
+      'Alt+O': () => { if (!isAnyModalOpen) handleOpenAddOpenItem(); },
+      'Ctrl+F': () => autoFocusSearch(),
+      'Ctrl+E': () => {
+        const selected = filteredProducts[selectedProductIndex];
+        if (selected) openQuickEdit(selected);
+      },
+      'F4': () => {
+        if (heldReceiptsModalOpen) setHeldReceiptsModalOpen(false);
+        else { loadHeldReceipts(); setHeldReceiptsModalOpen(true); }
+      },
+      'F5': () => {
+        const selected = filteredProducts[selectedProductIndex];
+        if (selected) {
+          setSelectedWeightProduct(selected);
+          setModalIsPcs(false);
+          setModalShowPrice(true);
+          setWeightModalVisible(true);
+        }
+      },
+      'F6': () => {
+        const selected = filteredProducts[selectedProductIndex] || menuItems.find(p => p.is_weight_based);
+        if (selected) {
+          handleWeightConfirm({
+            product: selected,
+            weightInKg: 1.250,
+            displayWeight: 1.250,
+            unit: 'kg',
+            pricePerBaseUnit: parseFloat(selected.price || 0),
+            calculatedTotal: 1.250 * parseFloat(selected.price || 0)
+          });
+        }
+      },
+      'ArrowDown': () => {
+        if (isAnyModalOpen || cart.length === 0 || searchQuery.trim().length > 0) return;
+        setSelectedCartIndex((prev) => Math.min(cart.length - 1, Math.max(0, prev + 1)));
+      },
+      'ArrowUp': () => {
+        if (isAnyModalOpen || cart.length === 0 || searchQuery.trim().length > 0) return;
+        setSelectedCartIndex((prev) => Math.max(0, prev - 1));
+      },
+      'Enter': () => {
+        if (isAnyModalOpen || cart.length === 0 || searchQuery.trim().length > 0) return;
+        if (selectedCartIndex >= 0 && selectedCartIndex < cart.length) openCartItemEdit(selectedCartIndex);
+      },
+      'Delete': () => {
+        if (isAnyModalOpen || searchQuery.trim().length > 0) return;
+        if (cart.length > 0 && selectedCartIndex >= 0 && selectedCartIndex < cart.length) removeCartItem(selectedCartIndex);
+      },
+      '+': () => {
+        if (isAnyModalOpen || cart.length === 0 || searchQuery.trim().length > 0) return;
+        if (selectedCartIndex >= 0 && selectedCartIndex < cart.length) updateCartQty(selectedCartIndex, 1);
+      },
+      '-': () => {
+        if (isAnyModalOpen || cart.length === 0 || searchQuery.trim().length > 0) return;
+        if (selectedCartIndex >= 0 && selectedCartIndex < cart.length) updateCartQty(selectedCartIndex, -1);
+      },
+      '?': () => setKeyboardHelpVisible((prev) => !prev),
+      'Ctrl+/': () => setKeyboardHelpVisible((prev) => !prev)
+    }
+  });
 
   const currentLangObj = supportedLanguages.find(l => l.code === language) || supportedLanguages[0];
 
@@ -3304,7 +3398,7 @@ export default function POS({
               onClick={handleOpenAddOpenItem}
               title="Add Custom / Open Item to Sale (F1 or Ctrl+O)"
             >
-              <PackagePlus size={14} /> Open Item (F1)
+              <PackagePlus size={14} /> Open Item{getBindingLabelForAction(activeBindings, 'open_item') ? ` (${getBindingLabelForAction(activeBindings, 'open_item')})` : ''}
             </button>
 
             {/* Pending Orders Button (Shows live count badge and opens Pending Orders Modal) */}
@@ -4053,7 +4147,7 @@ export default function POS({
                 }}
                 title="Add Custom / Open Item (F1 / Ctrl+O)"
               >
-                <PackagePlus size={12} /> Open Item (F1)
+                <PackagePlus size={12} /> Open Item{getBindingLabelForAction(activeBindings, 'open_item') ? ` (${getBindingLabelForAction(activeBindings, 'open_item')})` : ''}
               </button>
               <button style={styles.clearCartBtn} onClick={handleClearCart}>{t('clearCart')} (Esc)</button>
             </div>
@@ -4376,7 +4470,7 @@ export default function POS({
                 title="Hold / Park Current Receipt (F7)"
               >
                 <PauseCircle size={15} />
-                <span>{activeHoldId ? 'Hold Again' : 'Hold Receipt'} (F7)</span>
+                <span>{activeHoldId ? 'Hold Again' : 'Hold Receipt'}{getBindingLabelForAction(activeBindings, 'hold_receipt') ? ` (${getBindingLabelForAction(activeBindings, 'hold_receipt')})` : ''}</span>
               </button>
 
               <button
@@ -4402,13 +4496,14 @@ export default function POS({
             <div style={styles.checkoutActionGrid}>
               <button
                 style={styles.paymentShortcutBtn}
-                disabled={cart.length === 0}
-                onClick={() => {
-                  setCashReceived(grandTotal.toFixed(2));
-                  setCheckoutVisible(true);
-                }}
+                disabled={cart.length === 0 || submittingSale}
+                onClick={() => handleCheckpointCheckout()}
               >
-                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}><CreditCard size={18} /> {t('checkoutBtn')}</span>
+                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
+                  <CreditCard size={18} />
+                  {String(t('checkoutBtn') || 'Checkout & Pay').replace(/\s*\([^)]*\)\s*$/, '')}
+                  {getBindingLabelForAction(activeBindings, 'open_checkout') ? ` (${getBindingLabelForAction(activeBindings, 'open_checkout')})` : ''}
+                </span>
               </button>
             </div>
           </div>
@@ -4911,7 +5006,73 @@ export default function POS({
       <KeyboardHelpModal
         isOpen={keyboardHelpVisible}
         onClose={() => setKeyboardHelpVisible(false)}
+        keybindings={activeKeybindingsPayload}
       />
+
+      {sequenceHint && (
+        <div style={{
+          position: 'fixed',
+          bottom: 24,
+          left: '50%',
+          transform: 'translateX(-50%)',
+          zIndex: 9998,
+          backgroundColor: '#0F172A',
+          color: '#F8FAFC',
+          border: '2px solid #F97316',
+          borderRadius: '10px',
+          padding: '10px 18px',
+          fontWeight: 800,
+          fontSize: '14px',
+          boxShadow: '0 10px 25px rgba(0,0,0,0.35)'
+        }}>
+          ⌨️ {sequenceHint}
+        </div>
+      )}
+
+      {quickPayConfirm && (
+        <div style={styles.modalOverlay} onClick={() => setQuickPayConfirm(null)}>
+          <div
+            style={{
+              ...styles.checkoutModal,
+              backgroundColor: colors.bgCard,
+              borderColor: colors.borderColor,
+              maxWidth: '400px',
+              width: '92%',
+              padding: '20px'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 style={{ margin: '0 0 8px 0', color: colors.textPrimary, fontWeight: 900 }}>
+              Confirm {String(quickPayConfirm.mode || 'CASH').toUpperCase()} Quick Pay
+            </h3>
+            <p style={{ margin: '0 0 16px 0', color: colors.textSecondary, fontSize: '14px' }}>
+              Complete sale for <strong>₹{Number(quickPayConfirm.amount || 0).toFixed(2)}</strong> via <strong>{String(quickPayConfirm.mode || 'CASH').toUpperCase()}</strong>
+              {quickPayConfirm.binding?.print !== false ? ' and print receipt?' : ' (without printing)?'}
+            </p>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                onClick={() => setQuickPayConfirm(null)}
+                style={{ padding: '8px 16px', borderRadius: '8px', border: `1px solid ${colors.borderColor}`, backgroundColor: colors.bgInput, color: colors.textPrimary, fontWeight: 700, cursor: 'pointer' }}
+              >
+                Cancel (Esc)
+              </button>
+              <button
+                type="button"
+                autoFocus
+                onClick={() => {
+                  const b = quickPayConfirm.binding;
+                  setQuickPayConfirm(null);
+                  executeQuickPay(b);
+                }}
+                style={{ padding: '8px 18px', borderRadius: '8px', border: 'none', backgroundColor: '#F97316', color: '#FFFFFF', fontWeight: 800, cursor: 'pointer' }}
+              >
+                Confirm & Pay
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <LanguageSelectorModal
         isOpen={languageModalVisible}
@@ -5403,7 +5564,7 @@ export default function POS({
                 onClick={() => setPaymentMode('cash')}
                 disabled={submittingSale}
               >
-                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}><Banknote size={16} /> Cash (F9)</span>
+                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}><Banknote size={16} /> Cash{getBindingLabelForAction(activeBindings, 'pay_cash') ? ` (${getBindingLabelForAction(activeBindings, 'pay_cash')})` : ''}</span>
               </button>
               <button
                 type="button"
@@ -5411,7 +5572,7 @@ export default function POS({
                 onClick={() => setPaymentMode('card')}
                 disabled={submittingSale}
               >
-                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}><CreditCard size={16} /> Card (F11)</span>
+                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}><CreditCard size={16} /> Card{getBindingLabelForAction(activeBindings, 'pay_card') ? ` (${getBindingLabelForAction(activeBindings, 'pay_card')})` : ''}</span>
               </button>
               <button
                 type="button"
@@ -5419,7 +5580,7 @@ export default function POS({
                 onClick={() => setPaymentMode('upi')}
                 disabled={submittingSale}
               >
-                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}><Smartphone size={16} /> UPI (F10)</span>
+                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}><Smartphone size={16} /> UPI{getBindingLabelForAction(activeBindings, 'pay_upi') ? ` (${getBindingLabelForAction(activeBindings, 'pay_upi')})` : ''}</span>
               </button>
               <button
                 type="button"
@@ -5584,7 +5745,7 @@ export default function POS({
                 onClick={() => !submittingSale && handleCompleteSale(paymentMode || 'cash', 'print_receipt_only', 'completed')}
                 disabled={submittingSale}
               >
-                {submittingSale ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><RotateCw size={16} className="spin" /> Processing Sale & Printing...</span> : <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><CheckCircle2 size={18} /> {t('completeSaleBtn')} (F12)</span>}
+                {submittingSale ? <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><RotateCw size={16} className="spin" /> Processing Sale & Printing...</span> : <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><CheckCircle2 size={18} /> {String(t('completeSaleBtn') || 'Complete Sale & Print Receipt').replace(/\s*\([^)]*\)\s*$/, '')}{getBindingLabelForAction(activeBindings, 'complete_sale_print') ? ` (${getBindingLabelForAction(activeBindings, 'complete_sale_print')})` : ''}</span>}
               </button>
             </div>
           </div>

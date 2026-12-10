@@ -21,6 +21,7 @@ import PartyTab from '../components/PartyTab';
 import InventorySuite from '../components/inventory/InventorySuite';
 import SerialNumberSuite from '../components/inventory/SerialNumberSuite';
 import OnlineStoreManager from '../components/online_store/OnlineStoreManager';
+import KeyboardShortcutsSettings from '../components/KeyboardShortcutsSettings';
 import AdminSidebar from '../components/AdminSidebar';
 import { openWhatsAppShare } from '../utils/whatsappHelper';
 import { generateLocalHtmlReceipt, generateLocalHtmlKot, generateLocalEscPosReceipt, generateLocalEscPosKot, safeUtf8ToBase64, is2InchPaper, formatReceiptDateTime, printHtmlSilentlyViaIframe } from '../utils/localReceiptGenerator';
@@ -178,7 +179,8 @@ const TAB_PERMISSION_MAP = {
   16: 'payment_reconciliation',
   17: 'suppliers',
   18: 'serial_numbers',
-  19: 'online_store'
+  19: 'online_store',
+  20: 'manage_keybindings'
 };
 
 export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView = false, isWarehouseManagerView = false }) {
@@ -220,7 +222,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
 
   const validTabValues = React.useMemo(() => {
     const baseTabs = (isSuperAdmin || (isAdminOrOwner && (!user?.permissions || user.permissions.length === 0)))
-      ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 19]
+      ? [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 19, 20]
       : [];
 
     if (baseTabs.length > 0) {
@@ -235,9 +237,9 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
     }
 
     const permitted = [];
-    for (let tabIndex = 0; tabIndex <= 19; tabIndex++) {
+    for (let tabIndex = 0; tabIndex <= 20; tabIndex++) {
       const permKey = TAB_PERMISSION_MAP[tabIndex];
-      if (hasUserPermission(permKey)) {
+      if (hasUserPermission(permKey) || (tabIndex === 20 && hasUserPermission('settings'))) {
         permitted.push(tabIndex);
       }
     }
@@ -4674,6 +4676,9 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
         )}
 
         {/* --- TAB 7: RECEIPT & KOT CUSTOMIZATION --- */}
+        {activeTab === 20 && (
+          <KeyboardShortcutsSettings user={user} notify={notify} />
+        )}
         {activeTab === 7 && (
           <Box sx={{ width: '100%', display: 'flex', flexDirection: 'column', gap: { xs: 1.25, sm: 3 } }}>
             {/* Header Action Bar */}

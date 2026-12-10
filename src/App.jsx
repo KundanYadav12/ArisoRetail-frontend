@@ -74,6 +74,7 @@ import { LanguageProvider } from './locales/LanguageContext';
 import { SyncService } from './utils/syncService';
 import { db } from './utils/offlineDb';
 import { runCacheIsolationMigration, getTenantItem, setTenantItem } from './utils/storageNamespace';
+import { fetchKeybindingsFromServer, getCachedKeybindings } from './utils/keybindings';
 import retailLogo from './assets/retail-logo.png';
 
 const VALID_VIEWS = [
@@ -354,6 +355,7 @@ export default function App() {
   const [paymentMode, setPaymentMode] = useState('cash');
   const [taxType, setTaxType] = useState('intra');
   const [receiptSettings, setReceiptSettings] = useState(null);
+  const [keybindings, setKeybindings] = useState(() => getCachedKeybindings());
 
   // Forced logout / session conflict modal state and guard ref
   const [sessionConflictModal, setSessionConflictModal] = useState({
@@ -420,7 +422,8 @@ export default function App() {
   const [anchorElMore, setAnchorElMore] = useState(null);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const isMobile = useMediaQuery('(max-width:899px)');
-  const isMidScreen = useMediaQuery('(min-width:900px) and (max-width:1279px)');
+  const isNarrowDesktop = useMediaQuery('(min-width:900px) and (max-width:1180px)');
+  const isMidScreen = useMediaQuery('(min-width:900px) and (max-width:1439px)');
 
   const [netStatus, setNetStatus] = useState({
     isOnline: true,
@@ -681,7 +684,7 @@ export default function App() {
             setReceiptSettings(prev => prev || parsed);
           }
         }
-      } catch (_) {}
+      } catch (_) { }
     };
 
     const fetchReceipt = async () => {
@@ -690,10 +693,10 @@ export default function App() {
         if (res.ok) {
           const data = await res.json();
           setReceiptSettings(data);
-          await db.settings.put({ key: 'receipt_settings', value: data }).catch(() => {});
+          await db.settings.put({ key: 'receipt_settings', value: data }).catch(() => { });
           try {
             setTenantItem('ariso_offline_receipt_settings', JSON.stringify(data));
-          } catch (_) {}
+          } catch (_) { }
         }
       } catch (err) {
         console.warn('[App] Failed to fetch receipt settings:', err);
@@ -702,14 +705,31 @@ export default function App() {
 
     hydrateCachedReceipt().then(fetchReceipt);
 
+    const fetchKeys = async () => {
+      try {
+        const kb = await fetchKeybindingsFromServer();
+        if (kb) setKeybindings(kb);
+      } catch (_) { }
+    };
+    fetchKeys();
+
     const handleReceiptUpdated = (e) => {
       if (e.detail && typeof e.detail === 'object') {
         setReceiptSettings(e.detail);
       }
     };
+    const handleKeybindingsUpdated = (e) => {
+      if (e.detail && typeof e.detail === 'object') {
+        setKeybindings(e.detail);
+      }
+    };
+    const handleRemoteKeybindingsChanged = () => {
+      fetchKeys();
+    };
     const handleFocusRefresh = () => {
       if (typeof navigator === 'undefined' || navigator.onLine !== false) {
         fetchReceipt();
+        fetchKeys();
       }
     };
     const handleVisibilityRefresh = () => {
@@ -719,10 +739,14 @@ export default function App() {
     };
 
     window.addEventListener('receipt_settings_updated', handleReceiptUpdated);
+    window.addEventListener('keybindings_updated', handleKeybindingsUpdated);
+    window.addEventListener('ariso_remote_keybindings_changed', handleRemoteKeybindingsChanged);
     window.addEventListener('focus', handleFocusRefresh);
     document.addEventListener('visibilitychange', handleVisibilityRefresh);
     return () => {
       window.removeEventListener('receipt_settings_updated', handleReceiptUpdated);
+      window.removeEventListener('keybindings_updated', handleKeybindingsUpdated);
+      window.removeEventListener('ariso_remote_keybindings_changed', handleRemoteKeybindingsChanged);
       window.removeEventListener('focus', handleFocusRefresh);
       document.removeEventListener('visibilitychange', handleVisibilityRefresh);
     };
@@ -915,21 +939,21 @@ export default function App() {
   ]);
 
   const { visibleNavItems, overflowNavItems } = React.useMemo(() => {
-    const maxVisibleOnMid = 3;
-    if (!isMidScreen || navItems.length <= 4) {
+    const maxVisible = isNarrowDesktop ? 2 : (isMidScreen ? 3 : 4);
+    if (navItems.length <= maxVisible) {
       return { visibleNavItems: navItems, overflowNavItems: [] };
     }
     const activeIndex = navItems.findIndex(i => i.id === currentView);
-    if (activeIndex >= maxVisibleOnMid) {
-      const visible = [...navItems.slice(0, maxVisibleOnMid - 1), navItems[activeIndex]];
+    if (activeIndex >= maxVisible) {
+      const visible = [...navItems.slice(0, maxVisible - 1), navItems[activeIndex]];
       const overflow = navItems.filter(item => !visible.some(v => v.id === item.id));
       return { visibleNavItems: visible, overflowNavItems: overflow };
     }
     return {
-      visibleNavItems: navItems.slice(0, maxVisibleOnMid),
-      overflowNavItems: navItems.slice(maxVisibleOnMid)
+      visibleNavItems: navItems.slice(0, maxVisible),
+      overflowNavItems: navItems.slice(maxVisible)
     };
-  }, [navItems, isMidScreen, currentView]);
+  }, [navItems, isNarrowDesktop, isMidScreen, currentView]);
 
   const parseDateNormalized = (d) => {
     if (!d) return null;
@@ -1177,6 +1201,7 @@ export default function App() {
             <KeyboardHelpModal
               isOpen={keyboardHelpVisible}
               onClose={() => setKeyboardHelpVisible(false)}
+              keybindings={keybindings}
             />
 
             <Box sx={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', overflow: 'hidden' }}>
@@ -1213,8 +1238,10 @@ export default function App() {
                       sx={{
                         display: 'flex',
                         alignItems: 'center',
-                        gap: 1.25,
+                        gap: 1,
                         flexShrink: 0,
+                        minWidth: 0,
+                        maxWidth: { xs: 190, sm: 230, md: 220, lg: 250 },
                         cursor: 'pointer',
                         userSelect: 'none'
                       }}
@@ -1243,13 +1270,13 @@ export default function App() {
                         variant="subtitle1"
                         sx={{
                           fontWeight: 800,
-                          fontSize: { xs: '0.88rem', sm: '1rem' },
+                          fontSize: { xs: '0.88rem', sm: '0.96rem' },
                           color: 'text.primary',
                           whiteSpace: 'nowrap',
                           letterSpacing: '-0.02em',
-                          maxWidth: { xs: 150, sm: 240, md: 'none' },
-                          overflow: { xs: 'hidden', md: 'visible' },
-                          textOverflow: { xs: 'ellipsis', md: 'clip' }
+                          maxWidth: { xs: 140, sm: 180, md: 175, lg: 210 },
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis'
                         }}
                       >
                         {isSuperAdmin ? 'Ariso Retail Enterprise' : (user?.restaurant_name || 'Ariso Retail Flagship')}
@@ -1287,17 +1314,20 @@ export default function App() {
                       )}
                     </Box>
 
-                    {/* 2. Center: Desktop Navigation Bar (nowrap, compact, aligned icons) */}
+                    {/* 2. Center: Desktop Navigation Bar (nowrap, compact, never clips left edge) */}
                     {!isMobile && (
                       <Box
                         sx={{
                           display: 'flex',
                           alignItems: 'center',
-                          gap: { md: 0.75, lg: 1 },
+                          gap: { md: 0.5, lg: 0.75 },
                           flex: 1,
-                          justifyContent: 'center',
+                          justifyContent: 'flex-start',
                           minWidth: 0,
-                          overflow: 'hidden'
+                          overflowX: 'auto',
+                          overflowY: 'hidden',
+                          '&::-webkit-scrollbar': { display: 'none' },
+                          scrollbarWidth: 'none'
                         }}
                       >
                         {visibleNavItems.map(item => {
@@ -2057,6 +2087,7 @@ export default function App() {
                         setTaxType={setTaxType}
                         receiptSettings={receiptSettings}
                         setReceiptSettings={setReceiptSettings}
+                        keybindings={keybindings}
                         pricingMode={pricingMode}
                         onPricingModeChange={handleGlobalPricingModeChange}
                         onNavigate={setCurrentView}
