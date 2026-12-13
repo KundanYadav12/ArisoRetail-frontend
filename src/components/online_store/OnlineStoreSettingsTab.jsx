@@ -24,11 +24,13 @@ import {
   Palette,
   CheckCircle2,
   Copy,
-  Check
+  Check,
+  QrCode
 } from 'lucide-react';
 import { apiFetch } from '../../utils/api';
 import { useNotify } from '../../context/NotificationContext';
 import { getMerchantStoreUrl } from '../../utils/storeUrls';
+import StoreQrModal from './StoreQrModal';
 
 const PRESET_COLORS = [
   '#ea580c', // Orange (Default Ariso)
@@ -46,6 +48,7 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
   const [saving, setSaving] = useState(false);
   const [settings, setSettings] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
 
   // Form fields
   const [onlineEnabled, setOnlineEnabled] = useState(false);
@@ -139,9 +142,11 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
   };
 
   const handleCopyUrl = () => {
-    if (settings?.store_url && navigator.clipboard) {
-      navigator.clipboard.writeText(settings.store_url);
+    const urlToCopy = settings?.store_url || (settings?.subdomain ? getMerchantStoreUrl(settings.subdomain, settings.domain) : '');
+    if (urlToCopy && navigator.clipboard) {
+      navigator.clipboard.writeText(urlToCopy);
       setCopied(true);
+      notify.success('Store link copied to clipboard!');
       setTimeout(() => setCopied(false), 2000);
     }
   };
@@ -165,20 +170,20 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
       <Paper
         elevation={0}
         sx={{
-          p: 2.5,
+          p: { xs: 2, sm: 2.5 },
           mb: 3,
           borderRadius: '16px',
           border: '1.5px solid #E2E8F0',
           bgcolor: '#F8FAFC',
           display: 'flex',
           flexWrap: 'wrap',
-          alignItems: 'center',
+          alignItems: { xs: 'flex-start', sm: 'center' },
           justifyContent: 'space-between',
           gap: 2
         }}
       >
-        <Box>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
+        <Box sx={{ minWidth: 0, width: { xs: '100%', md: 'auto' } }}>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, mb: 0.5 }}>
             <Typography variant="subtitle1" sx={{ fontWeight: 900, color: '#0F172A' }}>
               Storefront Status:
             </Typography>
@@ -192,14 +197,30 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
               }}
             />
           </Box>
-          <Typography variant="body2" sx={{ color: '#475569', display: 'flex', alignItems: 'center', gap: 0.75 }}>
+          <Typography variant="body2" sx={{ color: '#475569', wordBreak: 'break-all' }}>
             Public Store URL: <strong>{storeUrl}</strong>
           </Typography>
         </Box>
 
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.25, width: { xs: '100%', md: 'auto' } }}>
           {settings?.subdomain && (
             <>
+              <Button
+                size="small"
+                variant="outlined"
+                onClick={() => setQrModalOpen(true)}
+                startIcon={<QrCode size={14} />}
+                sx={{
+                  borderRadius: '8px',
+                  textTransform: 'none',
+                  fontWeight: 800,
+                  borderColor: '#ea580c',
+                  color: '#ea580c',
+                  '&:hover': { borderColor: '#c2410c', bgcolor: '#fff7ed' }
+                }}
+              >
+                QR Code
+              </Button>
               <Button
                 size="small"
                 variant="outlined"
@@ -234,10 +255,18 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
                 {onlineEnabled ? 'Store Active' : 'Store Disabled'}
               </Typography>
             }
-            sx={{ m: 0, ml: 1 }}
+            sx={{ m: 0, ml: { xs: 0, sm: 1 } }}
           />
         </Box>
       </Paper>
+
+      <StoreQrModal
+        open={qrModalOpen}
+        onClose={() => setQrModalOpen(false)}
+        storeName={settings?.name || 'Retail Store'}
+        storeUrl={settings?.subdomain ? storeUrl : ''}
+        subdomain={settings?.subdomain || ''}
+      />
 
       {/* 2. Main Settings Grid */}
       <Grid container spacing={3}>
