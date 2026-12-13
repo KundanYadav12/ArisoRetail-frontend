@@ -314,7 +314,7 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
       {/* 2. Main Settings Grid */}
       <Grid container spacing={3}>
         {/* Left Column: Branding & Appearance */}
-        <Grid item xs={12} md={6}>
+        <Grid size={{ xs: 12, md: 6 }}>
           <Paper elevation={0} sx={{ p: 3, borderRadius: '16px', border: '1.5px solid #E2E8F0', height: '100%' }}>
             <Typography variant="subtitle1" sx={{ fontWeight: 900, color: '#0F172A', mb: 2, display: 'flex', alignItems: 'center', gap: 1 }}>
               <Palette size={18} color="#ea580c" />
@@ -357,7 +357,7 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
                   {STOREFRONT_THEMES.map((preset) => {
                     const isSelected = storeThemeStyle === preset.id;
                     return (
-                      <Grid item xs={6} sm={3} key={preset.id}>
+                      <Grid size={{ xs: 6, sm: 3 }} key={preset.id}>
                         <Box
                           onClick={() => {
                             setStoreThemeStyle(preset.id);
@@ -684,7 +684,7 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
         </Grid>
 
         {/* Right Column: Delivery & Fulfillment */}
-        <Grid item xs={12} md={6}>
+        <Grid size={{ xs: 12, md: 6 }}>
           <Paper elevation={0} sx={{ p: 3, borderRadius: '16px', border: '1.5px solid #E2E8F0', height: '100%' }}>
             <Typography variant="subtitle1" sx={{ fontWeight: 900, color: '#0F172A', mb: 2, display: 'flex', alignItems: 'center', gap: 1 }}>
               <Truck size={18} color="#16a34a" />
@@ -704,7 +704,7 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
               </Box>
 
               <Grid container spacing={2}>
-                <Grid item xs={12} sm={6}>
+                <Grid size={{ xs: 12, sm: 6 }}>
                   <TextField
                     fullWidth
                     type="number"
@@ -713,7 +713,7 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
                     onChange={(e) => setMinOrderValue(e.target.value)}
                   />
                 </Grid>
-                <Grid item xs={12} sm={6}>
+                <Grid size={{ xs: 12, sm: 6 }}>
                   <TextField
                     fullWidth
                     type="number"
@@ -722,7 +722,7 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
                     onChange={(e) => setDeliveryCharge(e.target.value)}
                   />
                 </Grid>
-                <Grid item xs={12} sm={6}>
+                <Grid size={{ xs: 12, sm: 6 }}>
                   <TextField
                     fullWidth
                     type="number"
@@ -732,7 +732,7 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
                     onChange={(e) => setFreeDeliveryThreshold(e.target.value)}
                   />
                 </Grid>
-                <Grid item xs={12} sm={6}>
+                <Grid size={{ xs: 12, sm: 6 }}>
                   <TextField
                     fullWidth
                     label="Estimated Delivery Time"
@@ -759,7 +759,7 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
                 Storefront Contact & Support Details
               </Typography>
               <Grid container spacing={2}>
-                <Grid item xs={12} sm={6}>
+                <Grid size={{ xs: 12, sm: 6 }}>
                   <TextField
                     fullWidth
                     label="Customer Support Phone"
@@ -768,7 +768,7 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
                     onChange={(e) => setStoreContactPhone(e.target.value)}
                   />
                 </Grid>
-                <Grid item xs={12} sm={6}>
+                <Grid size={{ xs: 12, sm: 6 }}>
                   <TextField
                     fullWidth
                     label="Store WhatsApp Number"
@@ -777,7 +777,7 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
                     onChange={(e) => setStoreContactWhatsapp(e.target.value)}
                   />
                 </Grid>
-                <Grid item xs={12}>
+                <Grid size={{ xs: 12 }}>
                   <TextField
                     fullWidth
                     label="Store Support Email"
