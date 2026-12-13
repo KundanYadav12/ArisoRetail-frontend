@@ -24,11 +24,19 @@ import {
   Palette,
   CheckCircle2,
   Copy,
-  Check
+  Check,
+  QrCode,
+  Upload,
+  Monitor,
+  Smartphone,
+  Trash2,
+  Eye
 } from 'lucide-react';
-import { apiFetch } from '../../utils/api';
+import { apiFetch, resolveImageUrl } from '../../utils/api';
 import { useNotify } from '../../context/NotificationContext';
 import { getMerchantStoreUrl } from '../../utils/storeUrls';
+import StoreQrModal from './StoreQrModal';
+import { STOREFRONT_THEMES, getStorefrontHeroStyle } from '../../storefront/storefrontThemes';
 
 const PRESET_COLORS = [
   '#ea580c', // Orange (Default Ariso)
@@ -46,12 +54,17 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
   const [saving, setSaving] = useState(false);
   const [settings, setSettings] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
 
   // Form fields
   const [onlineEnabled, setOnlineEnabled] = useState(false);
   const [storeTagline, setStoreTagline] = useState('');
   const [storeBannerUrl, setStoreBannerUrl] = useState('');
+  const [storeBannerMobileUrl, setStoreBannerMobileUrl] = useState('');
   const [storeThemeColor, setStoreThemeColor] = useState('#ea580c');
+  const [storeThemeStyle, setStoreThemeStyle] = useState('gradient-slate');
+  const [uploadingBanner, setUploadingBanner] = useState(null); // 'desktop' | 'mobile' | null
+  const [previewDevice, setPreviewDevice] = useState('desktop'); // 'desktop' | 'mobile'
   const [storeAbout, setStoreAbout] = useState('');
   const [storeAnnouncement, setStoreAnnouncement] = useState('');
   const [deliveryEnabled, setDeliveryEnabled] = useState(true);
@@ -76,7 +89,9 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
         setOnlineEnabled(Boolean(s.online_store_enabled));
         setStoreTagline(s.store_tagline || '');
         setStoreBannerUrl(s.store_banner_url || '');
+        setStoreBannerMobileUrl(s.store_banner_mobile_url || '');
         setStoreThemeColor(s.store_theme_color || '#ea580c');
+        setStoreThemeStyle(s.store_theme_style || 'gradient-slate');
         setStoreAbout(s.store_about || '');
         setStoreAnnouncement(s.store_announcement || '');
         setDeliveryEnabled(s.delivery_enabled !== 0);
@@ -109,7 +124,9 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
         online_store_enabled: onlineEnabled ? 1 : 0,
         store_tagline: storeTagline.trim(),
         store_banner_url: storeBannerUrl.trim() || null,
+        store_banner_mobile_url: storeBannerMobileUrl.trim() || null,
         store_theme_color: storeThemeColor,
+        store_theme_style: storeThemeStyle,
         store_about: storeAbout.trim(),
         store_announcement: storeAnnouncement.trim(),
         delivery_enabled: deliveryEnabled ? 1 : 0,
@@ -138,10 +155,41 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
     }
   };
 
+  const handleBannerUpload = async (target, file) => {
+    if (!file) return;
+    setUploadingBanner(target);
+    try {
+      const formData = new FormData();
+      formData.append('banner', file);
+      const res = await apiFetch('/api/merchant/store/upload-banner', {
+        method: 'POST',
+        body: formData
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Failed to upload banner image');
+      }
+      const data = await res.json();
+      if (target === 'desktop') {
+        setStoreBannerUrl(data.url);
+      } else {
+        setStoreBannerMobileUrl(data.url);
+      }
+      setPreviewDevice(target);
+      notify.success(`${target === 'desktop' ? 'Desktop' : 'Mobile'} banner uploaded. Preview it below and click Save to publish live.`);
+    } catch (err) {
+      notify.error(err.message, 'Upload Failed');
+    } finally {
+      setUploadingBanner(null);
+    }
+  };
+
   const handleCopyUrl = () => {
-    if (settings?.store_url && navigator.clipboard) {
-      navigator.clipboard.writeText(settings.store_url);
+    const urlToCopy = settings?.store_url || (settings?.subdomain ? getMerchantStoreUrl(settings.subdomain, settings.domain) : '');
+    if (urlToCopy && navigator.clipboard) {
+      navigator.clipboard.writeText(urlToCopy);
       setCopied(true);
+      notify.success('Store link copied to clipboard!');
       setTimeout(() => setCopied(false), 2000);
     }
   };
@@ -165,20 +213,20 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
       <Paper
         elevation={0}
         sx={{
-          p: 2.5,
+          p: { xs: 2, sm: 2.5 },
           mb: 3,
           borderRadius: '16px',
           border: '1.5px solid #E2E8F0',
           bgcolor: '#F8FAFC',
           display: 'flex',
           flexWrap: 'wrap',
-          alignItems: 'center',
+          alignItems: { xs: 'flex-start', sm: 'center' },
           justifyContent: 'space-between',
           gap: 2
         }}
       >
-        <Box>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
+        <Box sx={{ minWidth: 0, width: { xs: '100%', md: 'auto' } }}>
+          <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, mb: 0.5 }}>
             <Typography variant="subtitle1" sx={{ fontWeight: 900, color: '#0F172A' }}>
               Storefront Status:
             </Typography>
@@ -192,14 +240,30 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
               }}
             />
           </Box>
-          <Typography variant="body2" sx={{ color: '#475569', display: 'flex', alignItems: 'center', gap: 0.75 }}>
+          <Typography variant="body2" sx={{ color: '#475569', wordBreak: 'break-all' }}>
             Public Store URL: <strong>{storeUrl}</strong>
           </Typography>
         </Box>
 
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.25, width: { xs: '100%', md: 'auto' } }}>
           {settings?.subdomain && (
             <>
+              <Button
+                size="small"
+                variant="outlined"
+                onClick={() => setQrModalOpen(true)}
+                startIcon={<QrCode size={14} />}
+                sx={{
+                  borderRadius: '8px',
+                  textTransform: 'none',
+                  fontWeight: 800,
+                  borderColor: '#ea580c',
+                  color: '#ea580c',
+                  '&:hover': { borderColor: '#c2410c', bgcolor: '#fff7ed' }
+                }}
+              >
+                QR Code
+              </Button>
               <Button
                 size="small"
                 variant="outlined"
@@ -234,10 +298,18 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
                 {onlineEnabled ? 'Store Active' : 'Store Disabled'}
               </Typography>
             }
-            sx={{ m: 0, ml: 1 }}
+            sx={{ m: 0, ml: { xs: 0, sm: 1 } }}
           />
         </Box>
       </Paper>
+
+      <StoreQrModal
+        open={qrModalOpen}
+        onClose={() => setQrModalOpen(false)}
+        storeName={settings?.name || 'Retail Store'}
+        storeUrl={settings?.subdomain ? storeUrl : ''}
+        subdomain={settings?.subdomain || ''}
+      />
 
       {/* 2. Main Settings Grid */}
       <Grid container spacing={3}>
@@ -276,20 +348,73 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
                 onChange={(e) => setStoreAbout(e.target.value)}
               />
 
-              <TextField
-                fullWidth
-                label="Store Banner Image URL"
-                placeholder="https://... (or leave blank for modern color gradient)"
-                value={storeBannerUrl}
-                onChange={(e) => setStoreBannerUrl(e.target.value)}
-              />
+              {/* Theme Presets Selector */}
+              <Box>
+                <Typography variant="caption" sx={{ fontWeight: 800, color: '#334155', display: 'block', mb: 1 }}>
+                  Choose Storefront Theme Style:
+                </Typography>
+                <Grid container spacing={1}>
+                  {STOREFRONT_THEMES.map((preset) => {
+                    const isSelected = storeThemeStyle === preset.id;
+                    return (
+                      <Grid item xs={6} sm={3} key={preset.id}>
+                        <Box
+                          onClick={() => {
+                            setStoreThemeStyle(preset.id);
+                            setStoreThemeColor(preset.primaryColor);
+                          }}
+                          sx={{
+                            cursor: 'pointer',
+                            borderRadius: '10px',
+                            overflow: 'hidden',
+                            border: isSelected ? '2.5px solid #0F172A' : '1.5px solid #E2E8F0',
+                            boxShadow: isSelected ? '0 0 0 2px rgba(234, 88, 12, 0.25)' : 'none',
+                            transition: 'all 0.15s ease',
+                            '&:hover': { transform: 'translateY(-1px)', borderColor: '#94A3B8' }
+                          }}
+                        >
+                          <Box
+                            sx={{
+                              height: 34,
+                              backgroundImage: preset.getBackground(preset.id === 'gradient-slate' ? storeThemeColor : preset.primaryColor),
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center'
+                            }}
+                          >
+                            {isSelected && <Check size={16} color={preset.isLight ? '#0F172A' : '#ffffff'} />}
+                          </Box>
+                          <Typography
+                            variant="caption"
+                            sx={{
+                              display: 'block',
+                              textAlign: 'center',
+                              py: 0.5,
+                              px: 0.5,
+                              fontWeight: isSelected ? 800 : 600,
+                              fontSize: '0.7rem',
+                              color: '#1E293B',
+                              bgcolor: '#ffffff',
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis'
+                            }}
+                          >
+                            {preset.name}
+                          </Typography>
+                        </Box>
+                      </Grid>
+                    );
+                  })}
+                </Grid>
+              </Box>
 
               {/* Theme Color Picker */}
               <Box>
                 <Typography variant="caption" sx={{ fontWeight: 700, color: '#64748B', display: 'block', mb: 1 }}>
                   Storefront Primary Theme Color:
                 </Typography>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}>
+                <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1.5 }}>
                   {PRESET_COLORS.map((col) => (
                     <Box
                       key={col}
@@ -319,6 +444,241 @@ export default function OnlineStoreSettingsTab({ token, onPreviewStore }) {
                   />
                 </Box>
               </Box>
+
+              <Divider />
+
+              {/* Desktop / Large Screen Banner Image */}
+              <Box sx={{ p: 1.75, borderRadius: '12px', bgcolor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 0.75 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                    <Monitor size={16} color="#0F172A" />
+                    <Typography variant="caption" sx={{ fontWeight: 800, color: '#0F172A' }}>
+                      Desktop / Windows Banner Image
+                    </Typography>
+                  </Box>
+                  <Button
+                    component="label"
+                    size="small"
+                    variant="outlined"
+                    disabled={uploadingBanner === 'desktop'}
+                    startIcon={uploadingBanner === 'desktop' ? <CircularProgress size={14} /> : <Upload size={14} />}
+                    sx={{ textTransform: 'none', fontWeight: 700, borderRadius: '8px', bgcolor: '#fff' }}
+                  >
+                    {uploadingBanner === 'desktop' ? 'Uploading...' : 'Upload Desktop Image'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      hidden
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        handleBannerUpload('desktop', file);
+                      }}
+                    />
+                  </Button>
+                </Box>
+                <Typography variant="caption" sx={{ color: '#64748B', display: 'block', mb: 1 }}>
+                  Recommended size: <strong>1440 × 360 px</strong> (4:1 Landscape) &bull; JPG, PNG or WebP (Max 10 MB)
+                </Typography>
+                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    label="Desktop Banner Image URL"
+                    placeholder="Upload an image or paste https://... (leave blank for theme gradient)"
+                    value={storeBannerUrl}
+                    onChange={(e) => setStoreBannerUrl(e.target.value)}
+                    sx={{ bgcolor: '#fff' }}
+                  />
+                  {storeBannerUrl && (
+                    <Button
+                      size="small"
+                      color="error"
+                      variant="outlined"
+                      onClick={() => setStoreBannerUrl('')}
+                      sx={{ minWidth: 38, px: 1, height: 40 }}
+                      title="Remove Desktop Banner"
+                    >
+                      <Trash2 size={15} />
+                    </Button>
+                  )}
+                </Box>
+              </Box>
+
+              {/* Mobile Device Banner Image */}
+              <Box sx={{ p: 1.75, borderRadius: '12px', bgcolor: '#F8FAFC', border: '1px solid #E2E8F0' }}>
+                <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 0.75 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                    <Smartphone size={16} color="#0F172A" />
+                    <Typography variant="caption" sx={{ fontWeight: 800, color: '#0F172A' }}>
+                      Mobile Device Banner Image
+                    </Typography>
+                  </Box>
+                  <Button
+                    component="label"
+                    size="small"
+                    variant="outlined"
+                    disabled={uploadingBanner === 'mobile'}
+                    startIcon={uploadingBanner === 'mobile' ? <CircularProgress size={14} /> : <Upload size={14} />}
+                    sx={{ textTransform: 'none', fontWeight: 700, borderRadius: '8px', bgcolor: '#fff' }}
+                  >
+                    {uploadingBanner === 'mobile' ? 'Uploading...' : 'Upload Mobile Image'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      hidden
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        handleBannerUpload('mobile', file);
+                      }}
+                    />
+                  </Button>
+                </Box>
+                <Typography variant="caption" sx={{ color: '#64748B', display: 'block', mb: 1 }}>
+                  Recommended size: <strong>750 × 420 px</strong> (Compact Mobile) &bull; JPG, PNG or WebP (Max 10 MB)
+                </Typography>
+                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                  <TextField
+                    fullWidth
+                    size="small"
+                    label="Mobile Banner Image URL"
+                    placeholder="Upload an image or paste https://... (falls back to Desktop/Theme)"
+                    value={storeBannerMobileUrl}
+                    onChange={(e) => setStoreBannerMobileUrl(e.target.value)}
+                    sx={{ bgcolor: '#fff' }}
+                  />
+                  {storeBannerMobileUrl && (
+                    <Button
+                      size="small"
+                      color="error"
+                      variant="outlined"
+                      onClick={() => setStoreBannerMobileUrl('')}
+                      sx={{ minWidth: 38, px: 1, height: 40 }}
+                      title="Remove Mobile Banner"
+                    >
+                      <Trash2 size={15} />
+                    </Button>
+                  )}
+                </Box>
+              </Box>
+
+              {/* Live Theme & Banner Preview Before Saving */}
+              {(() => {
+                const heroStyle = getStorefrontHeroStyle({
+                  themeStyle: storeThemeStyle,
+                  themeColor: storeThemeColor,
+                  desktopBannerUrl: storeBannerUrl.trim(),
+                  mobileBannerUrl: storeBannerMobileUrl.trim(),
+                  isMobile: previewDevice === 'mobile',
+                  resolveImageUrl
+                });
+                const isLightTheme = heroStyle.textColor !== '#ffffff';
+                return (
+                  <Box sx={{ p: 1.75, borderRadius: '12px', border: '1.5px dashed #CBD5E1', bgcolor: '#FFFFFF' }}>
+                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1, mb: 1.25 }}>
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                        <Eye size={16} color="#ea580c" />
+                        <Typography variant="caption" sx={{ fontWeight: 900, color: '#0F172A', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                          Live Theme Preview (Before Saving)
+                        </Typography>
+                      </Box>
+                      <Box sx={{ display: 'flex', gap: 0.5, bgcolor: '#F1F5F9', p: 0.4, borderRadius: '8px' }}>
+                        <Button
+                          size="small"
+                          onClick={() => setPreviewDevice('desktop')}
+                          startIcon={<Monitor size={13} />}
+                          sx={{
+                            textTransform: 'none',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            py: 0.35,
+                            px: 1,
+                            borderRadius: '6px',
+                            bgcolor: previewDevice === 'desktop' ? '#fff' : 'transparent',
+                            color: previewDevice === 'desktop' ? '#0F172A' : '#64748B',
+                            boxShadow: previewDevice === 'desktop' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none'
+                          }}
+                        >
+                          Desktop
+                        </Button>
+                        <Button
+                          size="small"
+                          onClick={() => setPreviewDevice('mobile')}
+                          startIcon={<Smartphone size={13} />}
+                          sx={{
+                            textTransform: 'none',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            py: 0.35,
+                            px: 1,
+                            borderRadius: '6px',
+                            bgcolor: previewDevice === 'mobile' ? '#fff' : 'transparent',
+                            color: previewDevice === 'mobile' ? '#0F172A' : '#64748B',
+                            boxShadow: previewDevice === 'mobile' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none'
+                          }}
+                        >
+                          Mobile
+                        </Button>
+                      </Box>
+                    </Box>
+
+                    <Box
+                      sx={{
+                        mx: previewDevice === 'mobile' ? 'auto' : 0,
+                        maxWidth: previewDevice === 'mobile' ? 320 : '100%',
+                        borderRadius: '12px',
+                        overflow: 'hidden',
+                        border: isLightTheme ? '1px solid #E2E8F0' : 'none',
+                        backgroundImage: heroStyle.backgroundImage,
+                        backgroundSize: 'cover',
+                        backgroundPosition: 'center',
+                        color: heroStyle.textColor,
+                        p: previewDevice === 'mobile' ? 2.25 : 3,
+                        transition: 'all 0.25s ease'
+                      }}
+                    >
+                      <Chip
+                        icon={<Store size={12} color={heroStyle.chipTextColor} />}
+                        label="Official Online Store"
+                        size="small"
+                        sx={{
+                          bgcolor: heroStyle.chipBg,
+                          color: heroStyle.chipTextColor,
+                          fontWeight: 800,
+                          fontSize: '0.68rem',
+                          height: 22,
+                          mb: 1
+                        }}
+                      />
+                      <Typography variant={previewDevice === 'mobile' ? 'h6' : 'h5'} sx={{ fontWeight: 900, lineHeight: 1.2, mb: 0.5 }}>
+                        {settings?.name || 'Your Store Name'}
+                      </Typography>
+                      <Typography variant="caption" sx={{ color: heroStyle.subTextColor, display: 'block', mb: 1.25, fontWeight: 500 }}>
+                        {storeTagline || 'Shop Quality Products Online'}
+                      </Typography>
+                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75 }}>
+                        {deliveryEnabled && (
+                          <Chip
+                            icon={<Truck size={12} color={heroStyle.chipTextColor} />}
+                            label={`Delivery: ₹${parseFloat(deliveryCharge || 0).toFixed(0)}`}
+                            size="small"
+                            sx={{ bgcolor: heroStyle.chipBg, color: heroStyle.chipTextColor, fontWeight: 700, fontSize: '0.68rem', height: 22 }}
+                          />
+                        )}
+                        {parseFloat(freeDeliveryThreshold || 0) > 0 && (
+                          <Chip
+                            icon={<Sparkles size={12} color="#ffffff" />}
+                            label={`Free delivery on ₹${freeDeliveryThreshold}+`}
+                            size="small"
+                            sx={{ bgcolor: '#16a34a', color: '#ffffff', fontWeight: 800, fontSize: '0.68rem', height: 22 }}
+                          />
+                        )}
+                      </Box>
+                    </Box>
+                  </Box>
+                );
+              })()}
             </Box>
           </Paper>
         </Grid>

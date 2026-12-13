@@ -12,7 +12,9 @@ import {
   MenuItem,
   Paper,
   Tabs,
-  Tab
+  Tab,
+  useMediaQuery,
+  useTheme
 } from '@mui/material';
 import {
   Sparkles,
@@ -27,6 +29,7 @@ import {
 } from 'lucide-react';
 import StorefrontProductCard from './StorefrontProductCard';
 import { resolveImageUrl } from './storefrontApi';
+import { getStorefrontHeroStyle } from './storefrontThemes';
 
 export default function StorefrontHome({
   store,
@@ -40,6 +43,16 @@ export default function StorefrontHome({
   onSearchChange
 }) {
   const themeColor = store?.store_theme_color || '#ea580c';
+  const muiTheme = useTheme();
+  const isMobileViewport = useMediaQuery(muiTheme.breakpoints.down('sm'));
+  const heroStyle = getStorefrontHeroStyle({
+    themeStyle: store?.store_theme_style,
+    themeColor,
+    desktopBannerUrl: store?.store_banner_url,
+    mobileBannerUrl: store?.store_banner_mobile_url,
+    isMobile: isMobileViewport,
+    resolveImageUrl
+  });
 
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [vegOnly, setVegOnly] = useState(false);
@@ -92,12 +105,10 @@ export default function StorefrontHome({
           borderBottom: '1px solid #E2E8F0',
           position: 'relative',
           overflow: 'hidden',
-          backgroundImage: store?.store_banner_url
-            ? `linear-gradient(rgba(15, 23, 42, 0.65), rgba(15, 23, 42, 0.75)), url(${resolveImageUrl(store.store_banner_url)})`
-            : `linear-gradient(135deg, ${themeColor} 0%, #1e293b 100%)`,
+          backgroundImage: heroStyle.backgroundImage,
           backgroundSize: 'cover',
           backgroundPosition: 'center',
-          color: '#ffffff',
+          color: heroStyle.textColor,
           py: { xs: 4, sm: 6 },
           px: { xs: 2, sm: 3 }
         }}
@@ -105,13 +116,13 @@ export default function StorefrontHome({
         <Container maxWidth="lg">
           <Box sx={{ maxWidth: 640 }}>
             <Chip
-              icon={<Store size={14} color="#ffffff" />}
+              icon={<Store size={14} color={heroStyle.chipTextColor} />}
               label="Official Online Store"
               size="small"
               sx={{
-                bgcolor: 'rgba(255, 255, 255, 0.15)',
+                bgcolor: heroStyle.chipBg,
                 backdropFilter: 'blur(8px)',
-                color: '#ffffff',
+                color: heroStyle.chipTextColor,
                 fontWeight: 800,
                 fontSize: '0.74rem',
                 mb: 1.5
@@ -120,7 +131,7 @@ export default function StorefrontHome({
             <Typography variant="h3" sx={{ fontWeight: 900, fontSize: { xs: '1.75rem', sm: '2.5rem' }, mb: 1, letterSpacing: '-0.02em', lineHeight: 1.15 }}>
               {store?.name}
             </Typography>
-            <Typography variant="body1" sx={{ color: 'rgba(255, 255, 255, 0.9)', fontSize: { xs: '0.9rem', sm: '1.05rem' }, fontWeight: 500, mb: 2 }}>
+            <Typography variant="body1" sx={{ color: heroStyle.subTextColor, fontSize: { xs: '0.9rem', sm: '1.05rem' }, fontWeight: 500, mb: 2 }}>
               {store?.store_tagline || 'Order fresh quality products online with fast doorstep delivery!'}
             </Typography>
 
@@ -128,10 +139,10 @@ export default function StorefrontHome({
             <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1.25 }}>
               {store?.delivery_enabled && (
                 <Chip
-                  icon={<Truck size={14} color="#ffffff" />}
+                  icon={<Truck size={14} color={heroStyle.chipTextColor} />}
                   label={`Delivery: ₹${store.delivery_charge ? store.delivery_charge.toFixed(2) : '0'}`}
                   size="small"
-                  sx={{ bgcolor: 'rgba(255,255,255,0.2)', color: '#ffffff', fontWeight: 700 }}
+                  sx={{ bgcolor: heroStyle.chipBg, color: heroStyle.chipTextColor, fontWeight: 700 }}
                 />
               )}
               {store?.free_delivery_threshold > 0 && (
@@ -146,7 +157,7 @@ export default function StorefrontHome({
                 <Chip
                   label={`Min Order: ₹${store.min_order_value}`}
                   size="small"
-                  sx={{ bgcolor: 'rgba(255,255,255,0.2)', color: '#ffffff', fontWeight: 700 }}
+                  sx={{ bgcolor: heroStyle.chipBg, color: heroStyle.chipTextColor, fontWeight: 700 }}
                 />
               )}
             </Box>
