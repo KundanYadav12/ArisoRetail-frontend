@@ -84,6 +84,11 @@ import {
   printHtmlSilentlyViaIframe
 } from '../utils/localReceiptGenerator';
 import { getReceiptTemplate } from '../utils/receiptTemplates';
+import {
+  printEscPosViaBluetooth,
+  getPairedBluetoothPrinter,
+  isBluetoothPrinterConnected
+} from '../utils/webBluetoothPrinter';
 import { calculateDocumentTax, resolvePlaceOfSupply, validateGstin } from '../utils/gstCalculator';
 
 export default function POS({
@@ -2715,7 +2720,23 @@ export default function POS({
             throw lastErr || new Error('Thermal receipt printing failed on Windows.');
           }
         } else {
-          // Web Application Flow (Browser + LAN Thermal Printer connected to same Wi-Fi/network)
+          // Web Application Flow: 1) Bluetooth Thermal Printer (if default or paired), 2) LAN Thermal Socket, 3) Browser fallback
+          let printedViaBluetooth = false;
+          const shouldTryBluetooth =
+            defaultReceiptPrn?.type === 'bluetooth' ||
+            (!defaultReceiptPrn?.ip_address && (isBluetoothPrinterConnected() || Boolean(getPairedBluetoothPrinter())));
+
+          if (shouldTryBluetooth) {
+            try {
+              const rawEscPos = generateLocalEscPosReceipt(orderData, cartItems, user || {}, receiptSettings);
+              await printEscPosViaBluetooth(rawEscPos, defaultReceiptPrn?.bluetooth_address);
+              printedViaBluetooth = true;
+            } catch (btErr) {
+              console.warn('[POS Web Bluetooth Print Failover]:', btErr.message || btErr);
+            }
+          }
+
+          if (!printedViaBluetooth) {
           const targetPrn = (defaultReceiptPrn?.ip_address ? defaultReceiptPrn : null) ||
                             printersList.find(p => (p.type === 'lan' || p.type === 'network' || !!p.ip_address) && !!p.ip_address);
 
@@ -2781,6 +2802,7 @@ export default function POS({
             if (!printedOnBackend) {
               openBrowserPrintFallback();
             }
+          }
           }
         }
       } catch (receiptErr) {

@@ -44,8 +44,9 @@ export function normalizeApiUrl(rawUrl) {
 
 export function getBaseUrl() {
   if (typeof window !== 'undefined') {
+    const isCapacitorApp = !!(window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform());
     const isDesktopApp = !!window.electron || !!window.electronAPI || window.location.protocol === 'file:';
-    const isLocal = isDesktopApp || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    const isLocal = !isCapacitorApp && (isDesktopApp || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
     
     const custom = localStorage.getItem('ARISO_API_SERVER_URL');
     if (custom && custom.trim()) {
@@ -56,6 +57,10 @@ export function getBaseUrl() {
         } catch (_) {}
       }
       return normalized;
+    }
+
+    if (isCapacitorApp) {
+      return 'https://arisopos.in/api';
     }
 
     if (isLocal) {
