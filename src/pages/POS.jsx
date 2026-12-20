@@ -1159,7 +1159,7 @@ export default function POS({
         return [...prevCart, newItem];
       }
     });
-  }, [setCart, cart, isCartItemMatchingProduct, pricingMode]);
+  }, [setCart, cart, isCartItemMatchingProduct, pricingMode, allowNegativeStock, notify]);
 
   // Adds a PCS line with an explicit quantity and unit price (this sale only; catalog price untouched)
   const addPcsLine = useCallback((product, qty, unitPrice) => {
@@ -1256,7 +1256,7 @@ export default function POS({
     }]);
     setSelectedCartIndex(cart.length);
     return true;
-  }, [setCart, cart.length, pricingMode, notify]);
+  }, [setCart, cart.length, pricingMode, allowNegativeStock, notify]);
 
   // Product Selection & Cart Actions
   const handleSelectProduct = useCallback((product, fromEnterKey = false) => {
@@ -5135,14 +5135,17 @@ export default function POS({
         onClose={() => setBarcodeScannerOpen(false)}
         onScan={handleCameraBarcodeScan}
         continuous={true}
-        title={`POS Camera Scanner (${posScanMode === 'barcode' ? 'Barcode Mode' : posScanMode === 'serial' ? 'Serial Number Mode' : 'Auto Mode'})`}
-        subtitle={
-          posScanMode === 'barcode'
-            ? 'Point camera at product barcode to continuously add items to cart'
-            : posScanMode === 'serial'
-            ? 'Point camera at 8-digit Serial Number barcodes to track unit items'
-            : 'Point camera at item barcode or serial number to continuously add items to cart'
-        }
+        cartItems={cart}
+        totalCartCount={totalCartCount}
+        grandTotal={grandTotal}
+        onUpdateCartQty={updateCartQty}
+        onRemoveCartItem={removeCartItem}
+        onViewCartAndPay={() => {
+          setBarcodeScannerOpen(false);
+          if (typeof window !== 'undefined' && window.innerWidth < 768) {
+            setMobileCartSheetOpen(true);
+          }
+        }}
       />
 
       <HeldReceiptsModal
