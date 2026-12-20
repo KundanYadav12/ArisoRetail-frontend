@@ -25,6 +25,7 @@ import KeyboardShortcutsSettings from '../components/KeyboardShortcutsSettings';
 import AdminSidebar from '../components/AdminSidebar';
 import { openWhatsAppShare } from '../utils/whatsappHelper';
 import { generateLocalHtmlReceipt, generateLocalHtmlKot, generateLocalEscPosReceipt, generateLocalEscPosKot, safeUtf8ToBase64, is2InchPaper, formatReceiptDateTime, printHtmlSilentlyViaIframe } from '../utils/localReceiptGenerator';
+import { isWebBluetoothSupported, isNativeAndroidBluetooth, getNativePairedBluetoothDevices, savePairedBluetoothPrinter, pairAndConnectBluetoothPrinter, isBluetoothPrinterConnected, printEscPosViaBluetooth } from '../utils/webBluetoothPrinter';
 import { listReceiptTemplates, computeCompactReceiptData, getReceiptTemplate } from '../utils/receiptTemplates';
 import { db } from '../utils/offlineDb';
 import { getTenantItem, setTenantItem } from '../utils/storageNamespace';
@@ -662,6 +663,8 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
   const [printerStatus, setPrinterStatus] = useState('online');
   const [printerDeviceId, setPrinterDeviceId] = useState('');
   const [printerBluetoothAddress, setPrinterBluetoothAddress] = useState('');
+  const [nativeBtDevices, setNativeBtDevices] = useState([]);
+  const [scanningBt, setScanningBt] = useState(false);
   const [gatewayDevices, setGatewayDevices] = useState([]);
   const [systemPrinters, setSystemPrinters] = useState([]);
   const [loadingSystemPrinters, setLoadingSystemPrinters] = useState(false);
@@ -2850,6 +2853,35 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
 
 
   const handleTestPrinter = async (printer) => {
+    if (printer.type === 'bluetooth' && !window.electron) {
+      try {
+        if (!isBluetoothPrinterConnected()) {
+          const info = await pairAndConnectBluetoothPrinter();
+          notify.info(`Connected to Bluetooth printer "${info.name}". Printing test receipt...`, 'Bluetooth Paired');
+        }
+        const testOrder = {
+          unique_order_number: 'TEST-BT-001',
+          subtotal: '100.00',
+          discount_amount: '0.00',
+          tax_amount: '5.00',
+          total_amount: '105.00',
+          payment_mode: 'TEST',
+          cashier_name: user?.name || 'Admin',
+          customer_name: 'Test Customer',
+          created_at: new Date().toISOString(),
+          tax_type: 'intra'
+        };
+        const testItems = [{ name: 'Bluetooth Test Receipt', quantity: 1, price: '100.00', total_price: '100.00' }];
+        const rawEscPos = generateLocalEscPosReceipt(testOrder, testItems, user || {}, receiptSettings);
+        await printEscPosViaBluetooth(rawEscPos, printer.bluetooth_address);
+        notify.success(`Bluetooth printer "${printer.name}" printed test receipt successfully!`, 'Bluetooth Test Print');
+      } catch (btErr) {
+        if (btErr?.name === 'NotFoundError') return;
+        notify.error(btErr.message || 'Bluetooth test print failed.', 'Bluetooth Error');
+      }
+      return;
+    }
+
     if ((printer.type === 'usb' || !printer.ip_address) && window.electron) {
       try {
         const printerTarget = printer.name || '';
@@ -8469,6 +8501,82 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                   </>
                 ) : printerType === 'bluetooth' ? (
                   <>
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, p: 1.25, borderRadius: 1.5, bgcolor: '#f0f9ff', border: '1px solid #bae6fd' }}>
+                      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                        <Typography variant="caption" sx={{ color: '#0369a1', fontWeight: 700 }}>
+                          {isBluetoothPrinterConnected() || printerBluetoothAddress
+                            ? `Bluetooth ready${printerBluetoothAddress ? ` (${printerBluetoothAddress})` : ''}`
+                            : isWebBluetoothSupported()
+                            ? (isNativeAndroidBluetooth() ? 'Tap Scan & Pair to pick paired Bluetooth printer' : 'Pair BLE thermal printer via browser')
+                            : 'Use Chrome/Edge or Android APK for Bluetooth'}
+                        </Typography>
+                        <Button
+                          size="small"
+                          variant="contained"
+                          disabled={!isWebBluetoothSupported() || scanningBt}
+                          onClick={async () => {
+                            setScanningBt(true);
+                            try {
+                              if (isNativeAndroidBluetooth()) {
+                                const devices = await getNativePairedBluetoothDevices();
+                                setNativeBtDevices(devices);
+                                if (devices.length === 0) {
+                                  notify.info('No paired Bluetooth printers found. Pair your printer in Android Bluetooth Settings first, then tap Scan & Pair.', 'No Paired Printers');
+                                } else if (devices.length === 1) {
+                                  const d = devices[0];
+                                  if (!printerName) setPrinterName(d.name);
+                                  setPrinterBluetoothAddress(d.address);
+                                  savePairedBluetoothPrinter({ id: d.address, address: d.address, name: d.name });
+                                  notify.success(`Selected "${d.name}" (${d.address})`, 'Bluetooth Connected');
+                                }
+                              } else {
+                                const info = await pairAndConnectBluetoothPrinter();
+                                if (!printerName) setPrinterName(info.name);
+                                setPrinterBluetoothAddress(info.id || info.name);
+                                notify.success(`Paired "${info.name}" for direct receipt printing.`, 'Bluetooth Connected');
+                              }
+                            } catch (err) {
+                              if (err?.name !== 'NotFoundError') {
+                                notify.error(err.message || 'Failed to pair Bluetooth printer.', 'Bluetooth Error');
+                              }
+                            } finally {
+                              setScanningBt(false);
+                            }
+                          }}
+                          sx={{ textTransform: 'none', fontWeight: 800, whiteSpace: 'nowrap' }}
+                        >
+                          {scanningBt ? 'Scanning...' : 'Scan & Pair'}
+                        </Button>
+                      </Box>
+
+                      {nativeBtDevices.length > 0 && (
+                        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, mt: 0.5 }}>
+                          <Typography variant="caption" sx={{ color: '#475569', fontWeight: 700 }}>
+                            Select Paired Bluetooth Printer:
+                          </Typography>
+                          {nativeBtDevices.map((d) => {
+                            const selected = printerBluetoothAddress === d.address;
+                            return (
+                              <Button
+                                key={d.address}
+                                size="small"
+                                variant={selected ? 'contained' : 'outlined'}
+                                onClick={() => {
+                                  if (!printerName) setPrinterName(d.name);
+                                  setPrinterBluetoothAddress(d.address);
+                                  savePairedBluetoothPrinter({ id: d.address, address: d.address, name: d.name });
+                                  notify.success(`Selected "${d.name}" (${d.address})`, 'Bluetooth Printer Selected');
+                                }}
+                                sx={{ justifyContent: 'space-between', textTransform: 'none', fontWeight: 700, fontSize: '0.75rem' }}
+                              >
+                                <span>{d.name}</span>
+                                <span style={{ opacity: 0.75, fontSize: '0.7rem' }}>{d.address}</span>
+                              </Button>
+                            );
+                          })}
+                        </Box>
+                      )}
+                    </Box>
                     <TextField
                       label="Printer Name / Location"
                       size="small"
@@ -8476,7 +8584,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                       value={printerName}
                       onChange={e => setPrinterName(e.target.value)}
                       required
-                      placeholder="e.g. Mobile Kitchen Bluetooth Printer"
+                      placeholder="e.g. Counter Bluetooth Printer"
                     />
                     <TextField 
                       label="Bluetooth MAC Address / Identifier" 
@@ -8485,7 +8593,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                       value={printerBluetoothAddress} 
                       onChange={e => setPrinterBluetoothAddress(e.target.value)} 
                       placeholder="e.g. 00:11:22:33:44:55 (Optional)" 
-                      helperText="📱 Direct Bluetooth thermal printing is paired directly inside the Mobile POS app."
+                      helperText="Supports direct Web Bluetooth thermal printing in Chrome/Edge/Android & Mobile POS."
                     />
                   </>
                 ) : (

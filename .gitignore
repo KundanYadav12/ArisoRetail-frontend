@@ -58,3 +58,14 @@ scratch/
 *.pid
 *.seed
 *.pid.lock
+
+# Capacitor / Android build outputs & signing keys
+*.apk
+*.aab
+*.keystore
+*.jks
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+android/app/src/main/assets/public/
