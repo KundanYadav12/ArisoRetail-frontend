@@ -87,7 +87,8 @@ import { getReceiptTemplate } from '../utils/receiptTemplates';
 import {
   printEscPosViaBluetooth,
   getPairedBluetoothPrinter,
-  isBluetoothPrinterConnected
+  isBluetoothPrinterConnected,
+  isNativeAndroidBluetooth
 } from '../utils/webBluetoothPrinter';
 import { calculateDocumentTax, resolvePlaceOfSupply, validateGstin } from '../utils/gstCalculator';
 
@@ -2724,6 +2725,7 @@ export default function POS({
           let printedViaBluetooth = false;
           const shouldTryBluetooth =
             defaultReceiptPrn?.type === 'bluetooth' ||
+            (isNativeAndroidBluetooth() && Boolean(getPairedBluetoothPrinter())) ||
             (!defaultReceiptPrn?.ip_address && (isBluetoothPrinterConnected() || Boolean(getPairedBluetoothPrinter())));
 
           if (shouldTryBluetooth) {

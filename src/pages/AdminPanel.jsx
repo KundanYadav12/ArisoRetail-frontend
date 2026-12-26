@@ -7758,25 +7758,10 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                             fullWidth
                             value={menuBarcode}
                             onChange={e => {
-                              const val = e.target.value;
-                              setMenuBarcode(val);
+                              setMenuBarcode(e.target.value);
                               setBarcodeDuplicate(null);
-                              if (barcodeCheckTimer) clearTimeout(barcodeCheckTimer);
-                              if (val.trim()) {
-                                const t = setTimeout(async () => {
-                                  try {
-                                    const excludeId = dialogType === 'edit_menu' && selectedEntity?.id ? selectedEntity.id : undefined;
-                                    const qp = excludeId ? `?barcode=${encodeURIComponent(val)}&exclude_id=${excludeId}` : `?barcode=${encodeURIComponent(val)}`;
-                                    const r = await apiFetch(`/api/menu/check-barcode${qp}`);
-                                    const d = await r.json();
-                                    if (d.duplicate) setBarcodeDuplicate(d.existing_item);
-                                  } catch (_) {}
-                                }, 600);
-                                setBarcodeCheckTimer(t);
-                              }
                             }}
-                            error={!!barcodeDuplicate}
-                            helperText={barcodeDuplicate ? `Already used by: ${barcodeDuplicate.name}` : 'Leave blank to auto-generate unique 8-digit barcode'}
+                            helperText="Any digit barcode supported. Leave blank to auto-generate unique 8-digit barcode"
                             placeholder="e.g. 8901030383748 (Auto-generates if blank)"
                             slotProps={{
                               input: {
@@ -9413,25 +9398,9 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                         // Capture snapshot from video
                         const canvas = barcodeScanCanvasRef.current;
                         const video = barcodeScanVideoRef.current;
-                        if (canvas && video) {
-                          canvas.width = video.videoWidth;
-                          canvas.height = video.videoHeight;
-                          canvas.getContext('2d').drawImage(video, 0, 0);
-                          const imgDataUrl = canvas.toDataURL('image/jpeg', 0.85);
-                          setMenuBarcodeImageUrl(imgDataUrl);
-                        }
-
-                        setMenuBarcode(code);
+                        setMenuBarcode(String(code).trim());
+                        setBarcodeDuplicate(null);
                         setBarcodeScanModalOpen(false);
-
-                        // Duplicate check after scan
-                        try {
-                          const excludeId = dialogType === 'edit_menu' && selectedEntity?.id ? selectedEntity.id : undefined;
-                          const qp = excludeId ? `?barcode=${encodeURIComponent(code)}&exclude_id=${excludeId}` : `?barcode=${encodeURIComponent(code)}`;
-                          const r = await apiFetch(`/api/menu/check-barcode${qp}`);
-                          const d = await r.json();
-                          if (d.duplicate) setBarcodeDuplicate(d.existing_item);
-                        } catch (_) {}
                       }
                     } catch (_) {}
                   }, 300);

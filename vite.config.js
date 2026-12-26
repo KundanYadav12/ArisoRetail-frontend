@@ -18,7 +18,7 @@ export default defineConfig({
   server: {
     port: 3000,
     watch: {
-      ignored: ['**/dist/**', '**/dist-electron/**']
+      ignored: ['**/dist/**', '**/dist-electron/**', '**/android/**']
     },
     proxy: {
       '/api': {
