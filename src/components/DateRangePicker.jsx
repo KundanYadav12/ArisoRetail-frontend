@@ -34,11 +34,12 @@ export const DateRangePicker = ({
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25, width: '100%' }}>
-      {/* Scrollable Preset Pills */}
+      {/* Responsive Preset Pills */}
       <Box
         sx={{
           display: 'flex',
           alignItems: 'center',
+          flexWrap: 'wrap',
           gap: { xs: 0.75, sm: 1 },
           p: { xs: 0.75, sm: 1 },
           bgcolor: 'action.hover',
@@ -46,9 +47,7 @@ export const DateRangePicker = ({
           border: 1,
           borderColor: 'divider',
           width: '100%',
-          overflowX: 'auto',
-          WebkitOverflowScrolling: 'touch',
-          '&::-webkit-scrollbar': { display: 'none' }
+          boxSizing: 'border-box',
         }}
       >
         <Typography

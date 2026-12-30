@@ -304,7 +304,7 @@ export default function AdminSidebar({
         height: '100%',
         bgcolor: '#FFFFFF',
         borderRight: '1px solid #E2E8F0',
-        display: 'flex',
+        display: { xs: 'none', sm: 'flex' },
         flexDirection: 'column',
         transition: 'all 0.22s cubic-bezier(0.4, 0, 0.2, 1)',
         overflow: 'hidden',

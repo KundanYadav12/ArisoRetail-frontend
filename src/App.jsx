@@ -27,6 +27,7 @@ import POSScreen from './pages/POS';
 import { ArrowRightLeft, Tag, ChevronDown, MoreHorizontal, X, ShieldAlert, AlertTriangle, Rocket } from 'lucide-react';
 import AppUpdateModal from './components/AppUpdateModal';
 import { checkAppVersionUpdate } from './utils/updateService';
+import { ADMIN_NAV_GROUPS } from './components/AdminSidebar';
 
 // Auto-recover from stale Vite chunk hashes after a new production deployment
 const lazyWithRetry = (importFn) =>
@@ -1843,8 +1844,9 @@ export default function App() {
                     <Box
                       component="img"
                       src={isSuperAdmin ? retailLogo : (resolveImageUrl(user?.restaurant_logo_url) || retailLogo)}
+                      onError={(e) => { e.currentTarget.src = retailLogo; }}
                       alt="Ariso"
-                      sx={{ width: 26, height: 26, borderRadius: 1 }}
+                      sx={{ width: 26, height: 26, borderRadius: 1, objectFit: 'contain' }}
                     />
                     <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
                       {isSuperAdmin ? 'Ariso Retail' : (user?.restaurant_name || 'Ariso Retail Flagship')}
@@ -1976,15 +1978,83 @@ export default function App() {
                           </ListItemIcon>
                           <ListItemText
                             primary={item.label}
-                            primaryTypographyProps={{
-                              fontSize: '0.9rem',
-                              fontWeight: isActive ? 700 : 500
+                            slotProps={{
+                              primary: {
+                                fontSize: '0.9rem',
+                                fontWeight: isActive ? 700 : 500
+                              }
                             }}
                           />
                         </ListItemButton>
                       </ListItem>
                     );
                   })}
+
+                  {/* Admin Sidebar Sections inside Mobile Drawer (for <600px where icon rail is hidden) */}
+                  {!isSuperAdmin && hasAdminPanelPermission && (
+                    <>
+                      <Divider sx={{ my: 1.25 }} />
+                      {ADMIN_NAV_GROUPS.map((group) => (
+                        <Box key={group.groupTitle} sx={{ mb: 1 }}>
+                          <Typography
+                            variant="caption"
+                            sx={{
+                              px: 1.5,
+                              py: 0.5,
+                              display: 'block',
+                              fontWeight: 800,
+                              fontSize: '0.68rem',
+                              color: 'text.secondary',
+                              textTransform: 'uppercase',
+                              letterSpacing: 0.6
+                            }}
+                          >
+                            {group.groupTitle}
+                          </Typography>
+                          {group.items.map((adminItem) => {
+                            const IconComp = adminItem.icon;
+                            const hashMatch = (typeof window !== 'undefined' ? window.location.hash : '').match(/tab=(\d+)/);
+                            const currentAdminTab = hashMatch ? parseInt(hashMatch[1], 10) : 0;
+                            const isOnAdmin = currentView === 'admin';
+                            const isActiveAdmin = isOnAdmin && currentAdminTab === adminItem.tabId;
+                            return (
+                              <ListItem key={`mob-adm-${adminItem.tabId}`} disablePadding sx={{ mb: 0.25 }}>
+                                <ListItemButton
+                                  onClick={() => {
+                                    setCurrentView('admin');
+                                    window.location.hash = `#/admin?tab=${adminItem.tabId}`;
+                                    window.dispatchEvent(new CustomEvent('ariso-admin-tab-change', { detail: { tabId: adminItem.tabId } }));
+                                    setMobileDrawerOpen(false);
+                                  }}
+                                  sx={{
+                                    minHeight: 44,
+                                    borderRadius: 2,
+                                    color: isActiveAdmin ? '#c2410c' : 'text.primary',
+                                    bgcolor: isActiveAdmin ? 'rgba(234, 88, 12, 0.09)' : 'transparent',
+                                    border: '1px solid',
+                                    borderColor: isActiveAdmin ? 'rgba(234, 88, 12, 0.22)' : 'transparent',
+                                  }}
+                                >
+                                  <ListItemIcon sx={{ minWidth: 36, color: isActiveAdmin ? '#ea580c' : 'text.secondary' }}>
+                                    <IconComp size={18} />
+                                  </ListItemIcon>
+                                  <ListItemText
+                                    primary={adminItem.label}
+                                    slotProps={{
+                                      primary: {
+                                        fontSize: '0.86rem',
+                                        fontWeight: isActiveAdmin ? 700 : 500
+                                      }
+                                    }}
+                                  />
+                                </ListItemButton>
+                              </ListItem>
+                            );
+                          })}
+                        </Box>
+                      ))}
+                    </>
+                  )}
                 </List>
 
                 {/* Mobile Drawer Footer Utilities & Logout */}
