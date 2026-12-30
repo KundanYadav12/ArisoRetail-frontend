@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Container, Grid, Card, CardContent, Typography, Box, Button, TextField, Select, MenuItem, Chip, Dialog, DialogTitle, DialogContent, DialogActions, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper, Tabs, Tab, useMediaQuery, IconButton, CircularProgress, Checkbox, TablePagination, InputAdornment, TableSortLabel, Tooltip, FormControl, InputLabel, Badge, Switch, FormControlLabel, Divider, Alert, Menu, RadioGroup, Radio, Popover } from '@mui/material';
-import { Plus, Edit2, Scale, Camera, Smartphone, Trash2, Shield, Settings, FileText, Wifi, List, RefreshCw, Download, Layers, GripVertical, Search, X, Filter, ArrowUpDown, ArrowRightLeft, CheckSquare, Square, Utensils, CheckCircle, XCircle, Printer, Users, UserPlus, Key, ArrowUp, ArrowDown, Boxes, Package, AlertTriangle, TrendingUp, History, FileSpreadsheet, Save, Upload, Image as ImageIcon, Store, QrCode, Tag, ClipboardList, Clock, User, MoreVertical, Share2, Mail, Truck, RotateCcw, Landmark, Receipt, BadgeIndianRupee, Eye, ShoppingCart } from 'lucide-react';
+import { Plus, Edit2, Scale, Camera, Smartphone, Trash2, Shield, Settings, FileText, Wifi, List, RefreshCw, Download, Layers, GripVertical, Search, X, Filter, ArrowUpDown, ArrowRightLeft, CheckSquare, Square, Utensils, CheckCircle, XCircle, Printer, Users, UserPlus, Key, ArrowUp, ArrowDown, Boxes, Package, AlertTriangle, TrendingUp, History, FileSpreadsheet, Save, Upload, Image as ImageIcon, Store, QrCode, Tag, ClipboardList, Clock, User, MoreVertical, Share2, Mail, Truck, RotateCcw, Landmark, Receipt, BadgeIndianRupee, Eye, ShoppingCart, ScanBarcode } from 'lucide-react';
+import { Html5Qrcode } from 'html5-qrcode';
 import { apiFetch, getApiUrl, downloadFile, resolveImageUrl, confirmPendingOrder, cancelPendingOrder } from '../utils/api';
 import { useNotify } from '../context/NotificationContext';
 import { useDataRefresh } from '../context/DataRefreshContext';
@@ -279,6 +280,36 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
       setActiveTab(initialTab);
     }
   }, [initialTab]);
+
+  useEffect(() => {
+    const syncTabFromHash = () => {
+      try {
+        const hashBase = window.location.hash.split('?')[0].replace(/^#\/?/, '').trim().toLowerCase();
+        if (hashBase !== 'admin') return;
+        const hashQuery = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
+        const params = new URLSearchParams(hashQuery);
+        const urlTab = params.get('tab');
+        if (urlTab !== null && !isNaN(Number(urlTab))) {
+          const numTab = Number(urlTab);
+          if (validTabValues.includes(numTab)) {
+            setActiveTab(numTab);
+          }
+        }
+      } catch (_) {}
+    };
+    const handleCustomTabChange = (e) => {
+      const nextTab = Number(e?.detail?.tabId);
+      if (!isNaN(nextTab) && validTabValues.includes(nextTab)) {
+        setActiveTab(nextTab);
+      }
+    };
+    window.addEventListener('hashchange', syncTabFromHash);
+    window.addEventListener('ariso-admin-tab-change', handleCustomTabChange);
+    return () => {
+      window.removeEventListener('hashchange', syncTabFromHash);
+      window.removeEventListener('ariso-admin-tab-change', handleCustomTabChange);
+    };
+  }, [validTabValues]);
 
   useEffect(() => {
     if (!validTabValues.includes(activeTab)) {
@@ -649,6 +680,90 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
   const barcodeScanVideoRef = React.useRef(null);
   const barcodeScanCanvasRef = React.useRef(null);
   const barcodeReaderRef = React.useRef(null);
+  const html5QrRef = React.useRef(null);
+  const [externalScannerActive, setExternalScannerActive] = useState(false);
+
+  const stopAllBarcodeScanners = React.useCallback(() => {
+    if (barcodeReaderRef.current) {
+      clearInterval(barcodeReaderRef.current);
+      barcodeReaderRef.current = null;
+    }
+    if (barcodeScanStream) {
+      barcodeScanStream.getTracks().forEach(t => t.stop());
+      setBarcodeScanStream(null);
+    }
+    if (html5QrRef.current) {
+      const qr = html5QrRef.current;
+      html5QrRef.current = null;
+      try {
+        if (qr.isScanning) {
+          qr.stop().then(() => qr.clear()).catch(() => {});
+        } else {
+          qr.clear();
+        }
+      } catch (_) {}
+    }
+  }, [barcodeScanStream]);
+
+  // Global USB / Bluetooth HID External Scanner listener when Add/Edit Menu modal is open
+  useEffect(() => {
+    if (!dialogOpen || !dialogType.includes('menu')) return;
+    let buffer = '';
+    let lastKeyTime = 0;
+
+    const handleScannerKeyDown = (e) => {
+      const now = Date.now();
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+      const isBarcodeTarget = e.target && e.target.id === 'menu-barcode-scan-target';
+      const isExtScannerInput = e.target && e.target.id === 'external-scanner-input';
+
+      // If typing in another input (e.g. Item Name, Price), only intercept ultra-fast hardware bursts
+      const gap = now - lastKeyTime;
+      lastKeyTime = now;
+
+      if (e.key === 'Enter') {
+        if ((isBarcodeTarget || isExtScannerInput) && e.target.value?.trim()) {
+          e.preventDefault();
+          const code = e.target.value.trim();
+          setMenuBarcode(code);
+          setBarcodeDuplicate(null);
+          if (barcodeScanModalOpen) {
+            stopAllBarcodeScanners();
+            setBarcodeScanModalOpen(false);
+          }
+          buffer = '';
+          return;
+        }
+        if (buffer.length >= 4 && gap < 80) {
+          e.preventDefault();
+          setMenuBarcode(buffer.trim());
+          setBarcodeDuplicate(null);
+          if (barcodeScanModalOpen) {
+            stopAllBarcodeScanners();
+            setBarcodeScanModalOpen(false);
+          }
+          buffer = '';
+        } else {
+          buffer = '';
+        }
+        return;
+      }
+
+      if (e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (tag !== 'input' && tag !== 'textarea') {
+          if (gap > 120) buffer = '';
+          buffer += e.key;
+        } else if (gap < 55) {
+          buffer += e.key;
+        } else {
+          buffer = '';
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleScannerKeyDown);
+    return () => window.removeEventListener('keydown', handleScannerKeyDown);
+  }, [dialogOpen, dialogType, barcodeScanModalOpen, stopAllBarcodeScanners]);
 
   const [printerName, setPrinterName] = useState('');
   const [printerType, setPrinterType] = useState('lan');
@@ -1165,6 +1280,8 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
   const [historyDateTo, setHistoryDateTo] = useState('');
   const [historyPage, setHistoryPage] = useState(0);
   const [historyLimit, setHistoryLimit] = useState(20);
+  const [salesOrdersPage, setSalesOrdersPage] = useState(0);
+  const [salesOrdersRowsPerPage, setSalesOrdersRowsPerPage] = useState(15);
   
   const [selectedHistoryOrder, setSelectedHistoryOrder] = useState(null);
   const [historyOrderDetailOpen, setHistoryOrderDetailOpen] = useState(false);
@@ -1228,6 +1345,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
   }, [salesOrders, salesOrderStatus, salesOrderStaff, salesOrderSearch]);
 
   const isMobileOrTablet = useMediaQuery('(max-width:900px)');
+  const isBelowDesktop = useMediaQuery('(max-width:1199px)');
   const isMobile = isMobileOrTablet;
 
   // Table search, filter, pagination, sorting & selection states
@@ -3041,6 +3159,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
           minWidth: 0,
           height: '100%',
           overflowY: 'auto',
+          overflowX: 'hidden',
           WebkitOverflowScrolling: 'touch',
           display: 'flex',
           flexDirection: 'column'
@@ -3053,7 +3172,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
             width: '100%',
             maxWidth: '1600px',
             mx: 'auto',
-            px: { xs: 2, sm: 3, md: 4, xl: 6 },
+            px: { xs: 1.25, sm: 3, md: 4, xl: 6 },
             pt: { xs: 2, md: 3 },
             pb: { xs: 5, md: 8, xl: 10 },
             display: 'flex',
@@ -3069,30 +3188,39 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
 
         {/* --- FOOD ITEMS SUB-TAB --- */}
         {activeTab === 0 && (
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: { xs: 1.25, sm: 2.5 }, width: '100%' }}>
-            {/* Header Section: Single compact 1-row layout on mobile */}
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'nowrap', gap: 1, width: '100%' }}>
-              <Box sx={{ minWidth: 0 }}>
-                <Typography variant="h5" sx={{ fontWeight: 800, fontSize: { xs: 'clamp(1.05rem, 4vw, 1.25rem)', sm: '1.5rem' }, lineHeight: 1.2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: { xs: 1.25, sm: 2.5 }, width: '100%', minWidth: 0 }}>
+            {/* Header Section: Responsive wrap on mobile */}
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: { xs: 'flex-start', md: 'center' }, flexWrap: 'wrap', gap: 1.25, width: '100%' }}>
+              <Box sx={{ minWidth: 0, flex: '1 1 auto' }}>
+                <Typography variant="h5" sx={{ fontWeight: 800, fontSize: { xs: '1.1rem', sm: '1.5rem' }, lineHeight: 1.2 }}>
                   Manage Food Menu Items
                 </Typography>
                 <Typography variant="caption" color="text.secondary" sx={{ display: { xs: 'none', sm: 'block' } }}>
                   Configure dish prices, GST levels, categories, and availability.
                 </Typography>
               </Box>
-              <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexShrink: 0 }}>
+              <Box sx={{
+                display: { xs: 'grid', sm: 'flex' },
+                gridTemplateColumns: { xs: '1fr 1fr', sm: 'none' },
+                gap: { xs: 1, sm: 1 },
+                alignItems: 'center',
+                flexWrap: { sm: 'wrap' },
+                width: { xs: '100%', lg: 'auto' }
+              }}>
                 <Button
                   variant="outlined"
                   color="info"
                   startIcon={<Tag size={15} />}
                   onClick={() => handleOpenStickersModal()}
                   sx={{
+                    order: { xs: 2, sm: 1 },
                     fontWeight: 800,
-                    px: { xs: 1.25, sm: 2 },
-                    py: { xs: 0.5, sm: 1 },
+                    minHeight: { xs: 44, sm: 'auto' },
+                    px: { xs: 1, sm: 2 },
+                    py: { xs: 0.75, sm: 1 },
                     fontSize: { xs: '0.75rem', sm: '0.875rem' },
                     whiteSpace: 'nowrap',
-                    flexShrink: 0
+                    width: { xs: '100%', sm: 'auto' }
                   }}
                   title="Print dynamic barcode stickers on thermal rolls"
                 >
@@ -3104,27 +3232,32 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                   startIcon={<FileSpreadsheet size={16} />}
                   onClick={() => setBulkImportOpen(true)}
                   sx={{
+                    order: { xs: 3, sm: 2 },
                     fontWeight: 800,
-                    px: { xs: 1.25, sm: 2 },
-                    py: { xs: 0.5, sm: 1 },
+                    minHeight: { xs: 44, sm: 'auto' },
+                    px: { xs: 1, sm: 2 },
+                    py: { xs: 0.75, sm: 1 },
                     fontSize: { xs: '0.75rem', sm: '0.875rem' },
                     whiteSpace: 'nowrap',
-                    flexShrink: 0
+                    width: { xs: '100%', sm: 'auto' }
                   }}
                 >
-                  Bulk Import Menu
+                  Bulk Import
                 </Button>
                 <Button
                   variant="contained"
                   startIcon={<Plus size={14} />}
                   onClick={handleOpenAddMenu}
                   sx={{
+                    order: { xs: 1, sm: 3 },
+                    gridColumn: { xs: '1 / -1', sm: 'auto' },
                     fontWeight: 800,
-                    px: { xs: 1.25, sm: 2.5 },
-                    py: { xs: 0.5, sm: 1 },
-                    fontSize: { xs: '0.75rem', sm: '0.875rem' },
+                    minHeight: { xs: 44, sm: 'auto' },
+                    px: { xs: 1.5, sm: 2.5 },
+                    py: { xs: 0.75, sm: 1 },
+                    fontSize: { xs: '0.85rem', sm: '0.875rem' },
                     whiteSpace: 'nowrap',
-                    flexShrink: 0
+                    width: { xs: '100%', sm: 'auto' }
                   }}
                 >
                   Add Menu Item
@@ -3133,10 +3266,10 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
             </Box>
 
             {/* SEARCH & FILTER TOOLBAR */}
-            <Paper variant="outlined" sx={{ p: { xs: 1.25, sm: 2 }, borderRadius: 2.5, bgcolor: 'background.paper', width: '100%' }}>
+            <Paper variant="outlined" sx={{ p: { xs: 1.25, sm: 2 }, borderRadius: 2.5, bgcolor: 'background.paper', width: '100%', boxSizing: 'border-box' }}>
               <Grid container spacing={{ xs: 1, sm: 2 }} sx={{ alignItems: 'center' }}>
                 {/* Search Bar */}
-                <Grid xs={12} sm={6} md={4}>
+                <Grid size={{ xs: 12, sm: 6, md: 4 }}>
                   <TextField
                     fullWidth
                     size="small"
@@ -3163,7 +3296,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                 </Grid>
 
                 {/* Category Filter */}
-                <Grid xs={12} sm={6} md={3}>
+                <Grid size={{ xs: 12, sm: 6, md: 3 }}>
                   <Select
                     fullWidth
                     size="small"
@@ -3181,7 +3314,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                 </Grid>
 
                 {/* Diet Filter */}
-                <Grid xs={6} sm={4} md={2.5}>
+                <Grid size={{ xs: 6, sm: 4, md: 2.5 }}>
                   <Select
                     fullWidth
                     size="small"
@@ -3195,7 +3328,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                 </Grid>
 
                 {/* Availability Filter */}
-                <Grid xs={6} sm={4} md={2.5}>
+                <Grid size={{ xs: 6, sm: 4, md: 2.5 }}>
                   <Select
                     fullWidth
                     size="small"
@@ -3329,7 +3462,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
             )}
 
             {/* DESKTOP TABLE VIEW */}
-            {!isMobileOrTablet ? (
+            {!isBelowDesktop ? (
               <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2.5, maxHeight: '65vh', overflow: 'auto', width: '100%' }}>
                 <Table stickyHeader sx={{ width: '100%' }}>
                   <TableHead sx={{ bgcolor: 'action.hover' }}>
@@ -3536,10 +3669,17 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                 </Table>
               </TableContainer>
             ) : (
-              /* MOBILE RESPONSIVE STACKED CARDS VIEW */
-              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, width: '100%' }}>
+              /* MOBILE (<600px, 1 col) & TABLET (600-1199px, 2 col) RESPONSIVE CARDS VIEW */
+              <Box
+                sx={{
+                  display: 'grid',
+                  gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
+                  gap: { xs: 1.5, sm: 2 },
+                  width: '100%'
+                }}
+              >
                 {paginatedItems.length === 0 ? (
-                  <Paper variant="outlined" sx={{ p: 4, textAlign: 'center' }}>
+                  <Paper variant="outlined" sx={{ p: 4, textAlign: 'center', gridColumn: '1 / -1' }}>
                     <Typography variant="body2" color="text.secondary">
                       No items match your filter criteria.
                     </Typography>
@@ -3553,98 +3693,117 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                         key={item.id}
                         variant="outlined"
                         sx={{
-                          p: 2,
+                          p: 1.5,
                           borderRadius: 2.5,
                           bgcolor: isSelected ? 'action.selected' : 'background.paper',
                           border: isSelected ? '2px solid #f97316' : '1px solid #e2e8f0',
-                          width: '100%'
+                          width: '100%',
+                          boxSizing: 'border-box',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          gap: 1.25
                         }}
                       >
-                        <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'flex-start' }}>
+                        {/* Top row: Checkbox, Image, Name (wraps), Price (1 line) */}
+                        <Box sx={{ display: 'flex', gap: 1.25, alignItems: 'flex-start', minWidth: 0 }}>
                           <Checkbox
                             size="small"
                             checked={isSelected}
                             onChange={() => handleSelectRow(item.id)}
-                            sx={{ p: 0, mt: 0.5 }}
+                            sx={{ p: 1, m: -0.75, minWidth: 44, minHeight: 44 }}
                           />
                           {item.image_url ? (
                             <img
                               src={resolveImageUrl(item.image_url)}
                               alt={item.name}
-                              style={{ width: 52, height: 52, borderRadius: 10, objectFit: 'cover' }}
+                              style={{ width: 48, height: 48, borderRadius: 10, objectFit: 'cover', flexShrink: 0 }}
                             />
                           ) : (
-                            <Box sx={{ width: 52, height: 52, borderRadius: 2.5, bgcolor: 'action.hover', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'text.secondary' }}>
-                              <Package size={24} />
+                            <Box sx={{ width: 48, height: 48, borderRadius: 2.5, bgcolor: 'action.hover', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'text.secondary', flexShrink: 0 }}>
+                              <Package size={22} />
                             </Box>
                           )}
-                          <Box sx={{ flex: 1, minWidth: 0 }}>
-                            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                              <Typography variant="subtitle2" sx={{ fontWeight: 800, color: 'text.primary' }}>
-                                {item.name}
-                              </Typography>
-                              <Typography variant="subtitle2" sx={{ fontWeight: 800, color: 'primary.main' }}>
-                                Rs. {parseFloat(item.price).toFixed(2)}
-                              </Typography>
-                            </Box>
-
-                            <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.8, mt: 1, alignItems: 'center' }}>
-                              <Chip label={cat ? cat.name : 'General'} size="small" variant="outlined" sx={{ fontSize: '10px', height: 22 }} />
-                              {item.is_veg === 1 ? (
-                                <Chip label="🟢 Veg" size="small" color="success" sx={{ fontSize: '10px', height: 22 }} />
-                              ) : (
-                                <Chip label="🔴 Non-Veg" size="small" color="error" sx={{ fontSize: '10px', height: 22 }} />
-                              )}
-                              <Chip
-                                label={item.is_available ? 'Available' : 'Sold Out'}
-                                color={item.is_available ? 'success' : 'default'}
-                                size="small"
-                                sx={{ fontSize: '10px', height: 22, fontWeight: 700 }}
-                              />
-                            </Box>
-
-                            <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, mt: 1.5, pt: 1, borderTop: '1px solid #f1f5f9' }}>
-                              <Button
-                                size="small"
-                                variant="outlined"
-                                color="primary"
-                                startIcon={<Eye size={13} />}
-                                onClick={() => handleOpenStickerPreview(item)}
-                                sx={{ fontWeight: 700, fontSize: '11px' }}
-                              >
-                                Preview
-                              </Button>
-                              <Button
-                                size="small"
-                                variant="outlined"
-                                color="info"
-                                startIcon={<Tag size={13} />}
-                                onClick={() => handleOpenStickersModal([item])}
-                                sx={{ fontWeight: 700, fontSize: '11px' }}
-                              >
-                                Sticker
-                              </Button>
-                              <Button
-                                size="small"
-                                variant="outlined"
-                                startIcon={<Edit2 size={14} />}
-                                onClick={() => handleOpenEditMenu(item)}
-                                sx={{ fontWeight: 700, fontSize: '11px' }}
-                              >
-                                Edit
-                              </Button>
-                              <Button
-                                size="small"
-                                variant="outlined"
-                                color="error"
-                                startIcon={<Trash2 size={14} />}
-                                onClick={() => handleDeleteMenu(item.id)}
-                                sx={{ fontWeight: 700, fontSize: '11px' }}
-                              >
-                                Delete
-                              </Button>
-                            </Box>
+                          <Box sx={{ flex: 1, minWidth: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 1 }}>
+                            <Typography variant="subtitle2" sx={{ fontWeight: 800, color: 'text.primary', flex: 1, minWidth: 0, wordBreak: 'break-word', lineHeight: 1.3 }}>
+                              {item.name}
+                            </Typography>
+                            <Typography variant="subtitle2" sx={{ fontWeight: 800, color: 'primary.main', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                              Rs. {parseFloat(item.price).toFixed(2)}
+                            </Typography>
                           </Box>
+                        </Box>
+
+                        {/* Chips row: Category, Veg/Non-Veg, Status */}
+                        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, alignItems: 'center' }}>
+                          <Chip label={cat ? cat.name : 'General'} size="small" variant="outlined" sx={{ fontSize: '11px', height: 24 }} />
+                          {item.is_veg === 1 ? (
+                            <Chip label="🟢 Veg" size="small" color="success" sx={{ fontSize: '11px', height: 24 }} />
+                          ) : (
+                            <Chip label="🔴 Non-Veg" size="small" color="error" sx={{ fontSize: '11px', height: 24 }} />
+                          )}
+                          <Chip
+                            label={item.is_available ? 'Available' : 'Sold Out'}
+                            color={item.is_available ? 'success' : 'default'}
+                            size="small"
+                            sx={{ fontSize: '11px', height: 24, fontWeight: 700 }}
+                          />
+                        </Box>
+
+                        {/* 2x2 Equal-Width Action Grid */}
+                        <Box
+                          sx={{
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                            gap: 1,
+                            pt: 1,
+                            borderTop: '1px solid #f1f5f9',
+                            width: '100%'
+                          }}
+                        >
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="primary"
+                            fullWidth
+                            startIcon={<Eye size={14} />}
+                            onClick={() => handleOpenStickerPreview(item)}
+                            sx={{ fontWeight: 700, fontSize: '12px', minHeight: 44 }}
+                          >
+                            Preview
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="info"
+                            fullWidth
+                            startIcon={<Tag size={14} />}
+                            onClick={() => handleOpenStickersModal([item])}
+                            sx={{ fontWeight: 700, fontSize: '12px', minHeight: 44 }}
+                          >
+                            Sticker
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            fullWidth
+                            startIcon={<Edit2 size={14} />}
+                            onClick={() => handleOpenEditMenu(item)}
+                            sx={{ fontWeight: 700, fontSize: '12px', minHeight: 44 }}
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            size="small"
+                            variant="outlined"
+                            color="error"
+                            fullWidth
+                            startIcon={<Trash2 size={14} />}
+                            onClick={() => handleDeleteMenu(item.id)}
+                            sx={{ fontWeight: 700, fontSize: '12px', minHeight: 44 }}
+                          >
+                            Delete
+                          </Button>
                         </Box>
                       </Card>
                     );
@@ -3669,7 +3828,12 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                   setPage(0);
                 }}
                 rowsPerPageOptions={[10, 25, 50, 100]}
-                sx={{ border: 'none' }}
+                sx={{
+                  border: 'none',
+                  width: { xs: '100%', sm: 'auto' },
+                  '& .MuiTablePagination-toolbar': { flexWrap: 'wrap', justifyContent: { xs: 'center', sm: 'flex-end' }, px: { xs: 0, sm: 2 }, gap: 0.5 },
+                  '& .MuiTablePagination-spacer': { display: { xs: 'none', sm: 'block' } }
+                }}
               />
             </Box>
           </Box>
@@ -6575,17 +6739,17 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
 
         {/* --- TAB 10: ORDER HISTORY --- */}
         {activeTab === 10 && (
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: { xs: 1.25, sm: 2.5 }, width: '100%' }}>
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'nowrap', gap: 1, width: '100%' }}>
-              <Box sx={{ minWidth: 0 }}>
-                <Typography variant="h5" sx={{ fontWeight: 800, fontSize: { xs: 'clamp(1.05rem, 4vw, 1.25rem)', sm: '1.5rem' }, lineHeight: 1.2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          <Box sx={{ display: 'flex', flexDirection: 'column', gap: { xs: 1.25, sm: 2.5 }, width: '100%', minWidth: 0 }}>
+            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' }, flexWrap: 'wrap', gap: 1, width: '100%' }}>
+              <Box sx={{ minWidth: 0, flex: '1 1 auto' }}>
+                <Typography variant="h5" sx={{ fontWeight: 800, fontSize: { xs: '1.1rem', sm: '1.5rem' }, lineHeight: 1.2 }}>
                   POS Order History
                 </Typography>
                 <Typography variant="caption" color="text.secondary" sx={{ display: { xs: 'none', sm: 'block' } }}>
                   Audit, reprint, and filter historical checkout bills.
                 </Typography>
               </Box>
-              <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexShrink: 0 }}>
+              <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', flexWrap: 'wrap', width: { xs: '100%', sm: 'auto' } }}>
                 <Button
                   variant="contained"
                   color="success"
@@ -7045,7 +7209,7 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
             </Box>
 
             {/* Pagination */}
-            <Box sx={{ display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
+            <Box sx={{ display: 'flex', justifyContent: { xs: 'center', sm: 'flex-end' }, width: '100%', overflowX: 'auto' }}>
               <TablePagination
                 component="div"
                 count={historyTotalRecords}
@@ -7057,6 +7221,11 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                   setHistoryPage(0);
                 }}
                 rowsPerPageOptions={[10, 20, 50, 100]}
+                sx={{
+                  width: { xs: '100%', sm: 'auto' },
+                  '& .MuiTablePagination-toolbar': { flexWrap: 'wrap', justifyContent: { xs: 'center', sm: 'flex-end' }, px: { xs: 0, sm: 2 }, gap: 0.5 },
+                  '& .MuiTablePagination-spacer': { display: { xs: 'none', sm: 'block' } }
+                }}
               />
             </Box>
           </Box>
@@ -7299,9 +7468,10 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
               </Grid>
             </Paper>
 
-            {/* Orders Table */}
+            {/* Orders Table (Desktop) & Responsive Cards (Mobile) */}
+            {!isMobile ? (
             <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 2.5, width: '100%', overflowX: 'auto' }}>
-              <Table size="small" sx={{ minWidth: 920 }}>
+              <Table size="small" sx={{ width: '100%' }}>
                 <TableHead sx={{ bgcolor: 'action.hover' }}>
                   <TableRow>
                     <TableCell sx={{ fontWeight: 'bold', whiteSpace: 'nowrap' }}>Date</TableCell>
@@ -7322,7 +7492,9 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                       </TableCell>
                     </TableRow>
                   ) : (
-                    filteredSalesOrders.map((ord) => {
+                    filteredSalesOrders
+                      .slice(salesOrdersPage * salesOrdersRowsPerPage, salesOrdersPage * salesOrdersRowsPerPage + salesOrdersRowsPerPage)
+                      .map((ord) => {
                       const isPending = ord.order_status === 'pending';
                       const sellerDisplay = ord.salesman_name || ord.cashier_name || 'Staff';
                       const custDisplay = ord.customer_name || ord.store_name || 'Walk-in Party';
@@ -7603,6 +7775,106 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                 </TableBody>
               </Table>
             </TableContainer>
+            ) : (
+              <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25, width: '100%' }}>
+                {filteredSalesOrders.length === 0 ? (
+                  <Paper variant="outlined" sx={{ p: 3, textAlign: 'center', borderRadius: 2 }}>
+                    <Typography variant="body2" color="text.secondary" sx={{ fontWeight: 600 }}>
+                      {salesOrdersLoading ? 'Loading sales orders...' : 'No sales orders found matching selected filters.'}
+                    </Typography>
+                  </Paper>
+                ) : (
+                  filteredSalesOrders
+                    .slice(salesOrdersPage * salesOrdersRowsPerPage, salesOrdersPage * salesOrdersRowsPerPage + salesOrdersRowsPerPage)
+                    .map((ord) => {
+                      const isPending = ord.order_status === 'pending';
+                      const sellerDisplay = ord.salesman_name || ord.cashier_name || 'Staff';
+                      const custDisplay = ord.customer_name || ord.store_name || 'Walk-in Party';
+                      return (
+                        <Paper key={ord.id} variant="outlined" sx={{ p: 1.5, borderRadius: 2.5, bgcolor: isPending ? '#fffbeb' : 'background.paper' }}>
+                          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 1 }}>
+                            <Box sx={{ minWidth: 0 }}>
+                              <Typography variant="subtitle2" sx={{ fontWeight: 800, color: 'primary.main' }}>
+                                {ord.unique_order_number || `#${ord.id}`}
+                              </Typography>
+                              <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                                {new Date(ord.created_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })} • {sellerDisplay}
+                              </Typography>
+                            </Box>
+                            <Box sx={{ textAlign: 'right', flexShrink: 0 }}>
+                              <Typography variant="subtitle2" sx={{ fontWeight: 800 }}>
+                                ₹{parseFloat(ord.total_amount || 0).toFixed(2)}
+                              </Typography>
+                              <Chip
+                                size="small"
+                                label={(ord.order_status || 'pending').toUpperCase()}
+                                color={ord.order_status === 'completed' ? 'success' : isPending ? 'warning' : 'info'}
+                                sx={{ height: 20, fontSize: '0.65rem', fontWeight: 800 }}
+                              />
+                            </Box>
+                          </Box>
+                          <Typography variant="body2" sx={{ fontWeight: 600, mt: 0.75 }} noWrap>
+                            {custDisplay}
+                          </Typography>
+                          <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.75, mt: 1, pt: 1, borderTop: '1px solid', borderColor: 'divider' }}>
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              onClick={async () => {
+                                try {
+                                  const res = await apiFetch(`/api/orders/${ord.id}`);
+                                  if (res.ok) {
+                                    const fullOrder = await res.json();
+                                    setSalesOrderVoucherOrder(fullOrder.order ? { ...fullOrder.order, items: fullOrder.items } : fullOrder);
+                                  } else {
+                                    setSalesOrderVoucherOrder(ord);
+                                  }
+                                } catch (_) {
+                                  setSalesOrderVoucherOrder(ord);
+                                }
+                                setSalesOrderVoucherOpen(true);
+                              }}
+                              sx={{ fontWeight: 700, fontSize: '0.72rem' }}
+                            >
+                              View
+                            </Button>
+                            <IconButton
+                              size="small"
+                              onClick={(e) => {
+                                setSalesOrderMenuAnchor(e.currentTarget);
+                                setSalesOrderMenuOrder(ord);
+                              }}
+                            >
+                              <MoreVertical size={16} />
+                            </IconButton>
+                          </Box>
+                        </Paper>
+                      );
+                    })
+                )}
+              </Box>
+            )}
+
+            {/* Sales Orders Pagination */}
+            <Box sx={{ display: 'flex', justifyContent: { xs: 'center', sm: 'flex-end' }, width: '100%' }}>
+              <TablePagination
+                component="div"
+                count={filteredSalesOrders.length}
+                page={salesOrdersPage}
+                onPageChange={(e, newPage) => setSalesOrdersPage(newPage)}
+                rowsPerPage={salesOrdersRowsPerPage}
+                onRowsPerPageChange={(e) => {
+                  setSalesOrdersRowsPerPage(parseInt(e.target.value, 10));
+                  setSalesOrdersPage(0);
+                }}
+                rowsPerPageOptions={[10, 15, 25, 50, 100]}
+                sx={{
+                  width: { xs: '100%', sm: 'auto' },
+                  '& .MuiTablePagination-toolbar': { flexWrap: 'wrap', justifyContent: { xs: 'center', sm: 'flex-end' }, px: { xs: 0, sm: 2 }, gap: 0.5 },
+                  '& .MuiTablePagination-spacer': { display: { xs: 'none', sm: 'block' } }
+                }}
+              />
+            </Box>
           </Box>
         )}
 
@@ -7665,24 +7937,34 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
         disableRestoreFocus
+        fullScreen={isMobile && dialogType.includes('menu')}
         maxWidth={dialogType.includes('menu') ? 'lg' : 'xs'}
         fullWidth
         slotProps={{
           paper: {
-            sx: dialogType.includes('menu') ? { borderRadius: 3, maxHeight: '92vh' } : { borderRadius: 2 }
+            sx: dialogType.includes('menu')
+              ? {
+                  borderRadius: { xs: 0, sm: 3 },
+                  maxHeight: { xs: '100dvh', sm: '92vh' },
+                  height: { xs: '100dvh', sm: 'auto' },
+                  m: { xs: 0, sm: 4 },
+                  display: 'flex',
+                  flexDirection: 'column',
+                }
+              : { borderRadius: 2, m: { xs: 1.5, sm: 4 } }
           }
         }}
       >
-        <DialogTitle sx={{ fontWeight: 800, borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', py: 1.5, px: 3 }}>
-          <Box>
-            <Typography variant="h6" sx={{ fontWeight: 800, color: '#0f172a' }}>
+        <DialogTitle sx={{ fontWeight: 800, borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', py: { xs: 1.25, sm: 1.5 }, px: { xs: 1.75, sm: 3 }, flexShrink: 0 }}>
+          <Box sx={{ minWidth: 0, pr: 1 }}>
+            <Typography variant="h6" sx={{ fontWeight: 800, color: '#0f172a', fontSize: { xs: '1.05rem', sm: '1.25rem' } }}>
               {dialogType === 'add_menu' && 'Add Item'}
               {dialogType === 'edit_menu' && 'Modify Item'}
               {dialogType === 'add_printer' && 'Add Printer'}
               {dialogType === 'add_category' && 'Add Category'}
             </Typography>
             {dialogType.includes('menu') && (
-              <Typography variant="caption" sx={{ color: '#64748b' }}>
+              <Typography variant="caption" sx={{ color: '#64748b', display: { xs: 'none', sm: 'block' } }}>
                 Configure product identification, units, pricing, inventory tracking, and tax rates.
               </Typography>
             )}
@@ -7692,18 +7974,21 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
           </IconButton>
         </DialogTitle>
 
-        <form onSubmit={
-          dialogType.includes('menu') ? handleSaveMenu :
-          dialogType.includes('printer') ? handleSavePrinter :
-          handleSaveCategory
-        }>
-          <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 2, bgcolor: dialogType.includes('menu') ? '#f8fafc' : 'background.paper', p: dialogType.includes('menu') ? 2.5 : 2 }}>
+        <form
+          onSubmit={
+            dialogType.includes('menu') ? handleSaveMenu :
+            dialogType.includes('printer') ? handleSavePrinter :
+            handleSaveCategory
+          }
+          style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' }}
+        >
+          <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: { xs: 1.5, sm: 2 }, bgcolor: dialogType.includes('menu') ? '#f8fafc' : 'background.paper', p: { xs: 1.25, sm: dialogType.includes('menu') ? 2.5 : 2 }, flex: 1, overflowY: 'auto' }}>
             {dialogType.includes('menu') && (
-              <Grid container spacing={2.5}>
+              <Grid container spacing={{ xs: 1.5, sm: 2.5 }}>
                 {/* ══════════════ LEFT COLUMN: Basic Info, Inventory, Other Details ══════════════ */}
                 <Grid size={{ xs: 12, md: 7.2 }}>
                   {/* 1. Basic Information Card */}
-                  <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 2.5, mb: 2.5, bgcolor: '#ffffff', borderColor: '#e2e8f0' }}>
+                  <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2.5 }, borderRadius: { xs: 2, sm: 2.5 }, mb: { xs: 1.5, sm: 2.5 }, bgcolor: '#ffffff', borderColor: '#e2e8f0' }}>
                     <Typography variant="subtitle2" sx={{ fontWeight: 800, color: '#0f172a', mb: 1.5, textTransform: 'uppercase', letterSpacing: 0.5, fontSize: '12px' }}>
                       Basic Information
                     </Typography>
@@ -7753,35 +8038,42 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                       <Grid size={{ xs: 12, sm: 6 }}>
                         <Box sx={{ position: 'relative' }}>
                           <TextField
+                            id="menu-barcode-scan-target"
                             label="Barcode (Scan Target)"
                             size="small"
                             fullWidth
                             value={menuBarcode}
                             onChange={e => {
-                              const val = e.target.value;
-                              setMenuBarcode(val);
+                              setMenuBarcode(e.target.value);
                               setBarcodeDuplicate(null);
-                              if (barcodeCheckTimer) clearTimeout(barcodeCheckTimer);
-                              if (val.trim()) {
-                                const t = setTimeout(async () => {
-                                  try {
-                                    const excludeId = dialogType === 'edit_menu' && selectedEntity?.id ? selectedEntity.id : undefined;
-                                    const qp = excludeId ? `?barcode=${encodeURIComponent(val)}&exclude_id=${excludeId}` : `?barcode=${encodeURIComponent(val)}`;
-                                    const r = await apiFetch(`/api/menu/check-barcode${qp}`);
-                                    const d = await r.json();
-                                    if (d.duplicate) setBarcodeDuplicate(d.existing_item);
-                                  } catch (_) {}
-                                }, 600);
-                                setBarcodeCheckTimer(t);
+                            }}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                if (e.target.value) setMenuBarcode(e.target.value.trim());
                               }
                             }}
-                            error={!!barcodeDuplicate}
-                            helperText={barcodeDuplicate ? `Already used by: ${barcodeDuplicate.name}` : 'Leave blank to auto-generate unique 8-digit barcode'}
-                            placeholder="e.g. 8901030383748 (Auto-generates if blank)"
+                            helperText="Scan via External USB/BT Scanner, Camera, or type any digits (blank auto-generates)"
+                            placeholder="Scan or type barcode..."
                             slotProps={{
                               input: {
                                 endAdornment: (
                                   <InputAdornment position="end">
+                                    <Tooltip title="External Scanner Machine (USB / Bluetooth)">
+                                      <IconButton
+                                        size="small"
+                                        onClick={() => {
+                                          setExternalScannerActive(true);
+                                          const el = document.getElementById('menu-barcode-scan-target');
+                                          if (el) el.focus();
+                                          notify.info('External scanner ready — scan product barcode now.', 'Scanner Ready');
+                                        }}
+                                        sx={{ color: externalScannerActive ? 'success.main' : 'text.secondary', mr: 0.25 }}
+                                        id="external-scanner-focus-btn"
+                                      >
+                                        <ScanBarcode size={16} />
+                                      </IconButton>
+                                    </Tooltip>
                                     <Tooltip title="Scan Barcode with Camera">
                                       <IconButton
                                         size="small"
@@ -9341,14 +9633,14 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
         }}
         maxWidth="xs"
         fullWidth
+        fullScreen={isMobile}
         disableRestoreFocus
       >
         <DialogTitle sx={{ fontWeight: 800, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Camera size={20} /> Scan Barcode / QR Code</span>
           <IconButton onClick={() => {
             setBarcodeScanModalOpen(false);
-            if (barcodeScanStream) { barcodeScanStream.getTracks().forEach(t => t.stop()); setBarcodeScanStream(null); }
-            if (barcodeReaderRef.current) { clearInterval(barcodeReaderRef.current); barcodeReaderRef.current = null; }
+            stopAllBarcodeScanners();
             setBarcodeScanError('');
           }}><X size={18} /></IconButton>
         </DialogTitle>
@@ -9357,27 +9649,50 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
             <Alert severity="warning" sx={{ borderRadius: 2 }}>{barcodeScanError}</Alert>
           )}
           <Alert severity="info" sx={{ borderRadius: 2, fontSize: '0.8rem' }}>
-            Point the camera at the product barcode. Once detected, the code is auto-filled in the SKU field.
+            Scan using your Camera OR an External USB/Bluetooth Scanner Machine. Detected code auto-fills Barcode (Scan Target).
           </Alert>
 
-          {/* Camera viewport */}
+          {/* External Scanner Machine (USB / Bluetooth HID) */}
+          <Box sx={{ p: 1.25, borderRadius: 2, border: '1px dashed #fb923c', bgcolor: '#fff7ed' }}>
+            <Typography variant="caption" sx={{ fontWeight: 800, color: '#c2410c', display: 'flex', alignItems: 'center', gap: 0.75, mb: 0.75 }}>
+              <ScanBarcode size={15} /> EXTERNAL SCANNER MACHINE (USB / BLUETOOTH)
+            </Typography>
+            <TextField
+              size="small"
+              fullWidth
+              autoFocus
+              id="external-scanner-input"
+              placeholder="Click here & scan with external scanner machine..."
+              onKeyDown={e => {
+                if (e.key === 'Enter' && e.target.value.trim()) {
+                  e.preventDefault();
+                  const code = e.target.value.trim();
+                  setMenuBarcode(code);
+                  setBarcodeDuplicate(null);
+                  stopAllBarcodeScanners();
+                  setBarcodeScanModalOpen(false);
+                }
+              }}
+            />
+          </Box>
+
+          {/* Camera viewport (supports both native BarcodeDetector and Html5Qrcode fallback) */}
           <Box sx={{ position: 'relative', bgcolor: '#0f172a', borderRadius: 2, overflow: 'hidden', minHeight: 200, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <div id="admin-html5-barcode-reader" style={{ width: '100%' }} />
             <video
               ref={barcodeScanVideoRef}
               autoPlay
               playsInline
               muted
-              style={{ width: '100%', borderRadius: 8, display: 'block', maxHeight: 280 }}
+              style={{ width: '100%', borderRadius: 8, display: barcodeScanStream ? 'block' : 'none', maxHeight: 280 }}
             />
-            {/* scanning crosshair overlay */}
-            <Box sx={{
-              position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
-              width: 180, height: 80, border: '2px solid #22d3ee', borderRadius: 2,
-              pointerEvents: 'none',
-              '&::before, &::after': {
-                content: '""', position: 'absolute', width: 20, height: 20
-              }
-            }} />
+            {barcodeScanStream && (
+              <Box sx={{
+                position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
+                width: 180, height: 80, border: '2px solid #22d3ee', borderRadius: 2,
+                pointerEvents: 'none',
+              }} />
+            )}
             <canvas ref={barcodeScanCanvasRef} style={{ display: 'none' }} />
           </Box>
 
@@ -9388,16 +9703,15 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
             sx={{ fontWeight: 800, borderRadius: 2 }}
             onClick={async () => {
               setBarcodeScanError('');
+              stopAllBarcodeScanners();
               try {
-                const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-                setBarcodeScanStream(stream);
-                if (barcodeScanVideoRef.current) {
-                  barcodeScanVideoRef.current.srcObject = stream;
-                  barcodeScanVideoRef.current.play();
-                }
-
-                // Use BarcodeDetector if available
                 if ('BarcodeDetector' in window) {
+                  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+                  setBarcodeScanStream(stream);
+                  if (barcodeScanVideoRef.current) {
+                    barcodeScanVideoRef.current.srcObject = stream;
+                    barcodeScanVideoRef.current.play();
+                  }
                   const detector = new window.BarcodeDetector();
                   const intervalId = setInterval(async () => {
                     if (!barcodeScanVideoRef.current || barcodeScanVideoRef.current.readyState < 2) return;
@@ -9409,38 +9723,32 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                         barcodeReaderRef.current = null;
                         stream.getTracks().forEach(t => t.stop());
                         setBarcodeScanStream(null);
-
-                        // Capture snapshot from video
-                        const canvas = barcodeScanCanvasRef.current;
-                        const video = barcodeScanVideoRef.current;
-                        if (canvas && video) {
-                          canvas.width = video.videoWidth;
-                          canvas.height = video.videoHeight;
-                          canvas.getContext('2d').drawImage(video, 0, 0);
-                          const imgDataUrl = canvas.toDataURL('image/jpeg', 0.85);
-                          setMenuBarcodeImageUrl(imgDataUrl);
-                        }
-
-                        setMenuBarcode(code);
+                        setMenuBarcode(String(code).trim());
+                        setBarcodeDuplicate(null);
                         setBarcodeScanModalOpen(false);
-
-                        // Duplicate check after scan
-                        try {
-                          const excludeId = dialogType === 'edit_menu' && selectedEntity?.id ? selectedEntity.id : undefined;
-                          const qp = excludeId ? `?barcode=${encodeURIComponent(code)}&exclude_id=${excludeId}` : `?barcode=${encodeURIComponent(code)}`;
-                          const r = await apiFetch(`/api/menu/check-barcode${qp}`);
-                          const d = await r.json();
-                          if (d.duplicate) setBarcodeDuplicate(d.existing_item);
-                        } catch (_) {}
                       }
                     } catch (_) {}
-                  }, 300);
+                  }, 250);
                   barcodeReaderRef.current = intervalId;
                 } else {
-                  setBarcodeScanError('Live barcode detection is not supported in this browser. Please type the code manually below.');
+                  const qr = new Html5Qrcode('admin-html5-barcode-reader');
+                  html5QrRef.current = qr;
+                  await qr.start(
+                    { facingMode: 'environment' },
+                    { fps: 10, qrbox: { width: 240, height: 110 } },
+                    (decodedText) => {
+                      if (decodedText) {
+                        setMenuBarcode(String(decodedText).trim());
+                        setBarcodeDuplicate(null);
+                        stopAllBarcodeScanners();
+                        setBarcodeScanModalOpen(false);
+                      }
+                    },
+                    () => {}
+                  );
                 }
               } catch (err) {
-                setBarcodeScanError('Camera access denied or unavailable. Please allow camera permission and try again.');
+                setBarcodeScanError('Camera access denied or unavailable. Please allow camera permission or use the External Scanner box above.');
               }
             }}
           >
@@ -9458,10 +9766,12 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
               id="manual-barcode-input"
               onKeyDown={e => {
                 if (e.key === 'Enter' && e.target.value.trim()) {
+                  e.preventDefault();
                   const code = e.target.value.trim();
                   setMenuBarcode(code);
+                  setBarcodeDuplicate(null);
+                  stopAllBarcodeScanners();
                   setBarcodeScanModalOpen(false);
-                  if (barcodeScanStream) { barcodeScanStream.getTracks().forEach(t => t.stop()); setBarcodeScanStream(null); }
                 }
               }}
             />
@@ -9472,8 +9782,9 @@ export default function AdminPanel({ token, user, initialTab = 0, isSalesmanView
                 const input = document.getElementById('manual-barcode-input');
                 if (input && input.value.trim()) {
                   setMenuBarcode(input.value.trim());
+                  setBarcodeDuplicate(null);
+                  stopAllBarcodeScanners();
                   setBarcodeScanModalOpen(false);
-                  if (barcodeScanStream) { barcodeScanStream.getTracks().forEach(t => t.stop()); setBarcodeScanStream(null); }
                 }
               }}
             >
